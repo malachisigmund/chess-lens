@@ -4226,62 +4226,10 @@ function positionCharacter(fen, lines) {
   if (cp >= 25 && cp <= 260 && !F[op].enPrise.length && !F[me].enPrise.length && (!l2 || Math.abs(w1 - w2) < 6)) return 'karpov';
   return 'balanced';
 }
-function styleFeatures(fen, uci) {
-  const c0 = load(fen); const me = c0.turn(), op = other(me);
-  const F0 = features(fen);
-  const c1 = load(fen); const m = tryMove(c1, uci); if (!m) return null;
-  const F1 = features(c1.fen());
-  const forcing = (/[+#]/.test(m.san) ? 1 : 0) + (m.captured ? 0.5 : 0) + (F1[op].enPrise.length > F0[op].enPrise.length ? 0.4 : 0);
-  const kingAttack = (F1[op].kingHits - F0[op].kingHits) * 0.25 + (F1[op].kingDanger - F0[op].kingDanger) * 0.04;
-  const imbalance = (imbalanced(c1) ? 0.6 : 0) + (isSacrificeQuick(c0, m) ? 0.8 : 0);
-  const restriction = (F0[op].mobility - F1[op].mobility) * 0.06 + (F1[op].lowMob.length - F0[op].lowMob.length) * 0.3;
-  const safety = -(F1[me].kingDanger - F0[me].kingDanger) * 0.04 - (F1[me].enPrise.length) * 0.5 - (F1[me].pawns.isolated.length + F1[me].pawns.doubled.length - F0[me].pawns.isolated.length - F0[me].pawns.doubled.length) * 0.3;
-  const worst = Object.entries(F0[me].pieceMob).filter(([s]) => { const p = c0.get(s); return p && 'nbr'.includes(p.type); }).sort((a, b) => a[1] - b[1])[0];
-  const improve = worst && m.from === worst[0] ? 0.6 : 0;
-  return { san: m.san, forcing, kingAttack, imbalance, restriction, safety, improve, oppMobBefore: F0[op].mobility, oppMobAfter: F1[op].mobility, kingHitsBefore: F0[op].kingHits, kingHitsAfter: F1[op].kingHits };
-}
-function isSacrificeQuick(c0, m) {
-  if (m.piece === 'p' || m.piece === 'k') return false;
-  const c1 = load(c0.fen()); tryMove(c1, toUci(m));
-  const by = att(c1, m.to, other(c0.turn()));
-  if (!by.length) return false;
-  const minA = Math.min(...by.map(x => VAL[c1.get(x).type]));
-  const gain = m.captured ? VAL[m.captured] : 0;
-  return VAL[m.piece] - gain >= 2 && (minA < VAL[m.piece] || !isDefended(c1, m.to, c0.turn()));
-}
-const MODE_W = {
-  firouzja: { forcing: 1.0, kingAttack: 1.0, imbalance: 0.7, restriction: 0.2, safety: 0.25, improve: 0.2, tol: 3.5 },
-  karpov: { forcing: 0.1, kingAttack: 0.2, imbalance: -0.4, restriction: 1.0, safety: 0.8, improve: 0.6, tol: 2.0 },
-  balanced: { forcing: 0.6, kingAttack: 0.6, imbalance: 0.6, restriction: 0.4, safety: 0.45, improve: 0.35, tol: 2.5 }
-};
-const MODE_LABEL = { firouzja: 'Firouzja mode', karpov: 'Karpov squeeze', balanced: 'Magician balance' };
-function magicianPick(fen, lines) {
-  // lines: engine MultiPV lines (side-to-move POV), sorted best-first
-  if (!lines || !lines.length) return null;
-  const mode = positionCharacter(fen, lines);
-  const w = MODE_W[mode];
-  const best = lines[0], wBest = lineWP(best);
-  if (best.mate != null && best.mate > 0) return { uci: best.pv[0], mode, objective: true, reason: 'Forced mate: style never overrides a mate.' };
-  const cands = lines.filter(l => l.pv && l.pv[0] && wBest - lineWP(l) <= w.tol && !(wBest >= 50 && lineWP(l) < 50));
-  let top = null;
-  for (const l of cands) {
-    const sf = styleFeatures(fen, l.pv[0]); if (!sf) continue;
-    const score = w.forcing * sf.forcing + w.kingAttack * sf.kingAttack + w.imbalance * sf.imbalance + w.restriction * sf.restriction + w.safety * sf.safety + w.improve * sf.improve - (wBest - lineWP(l)) * 0.15;
-    if (!top || score > top.score) top = { l, sf, score };
-  }
-  if (!top) return { uci: best.pv[0], mode, objective: true, reason: '' };
-  const sf = top.sf; const uci = top.l.pv[0];
-  let reason = '';
-  if (mode === 'firouzja') reason = sf.forcing >= 1 ? 'Forcing and direct: keeps the initiative with a check or a threat.' : sf.kingHitsAfter > sf.kingHitsBefore ? 'Brings more force at the king (' + sf.kingHitsBefore + '→' + sf.kingHitsAfter + ' attacks on the king zone).' : 'Keeps the position sharp, where the faster attacker wins.';
-  else if (mode === 'karpov') reason = sf.oppMobAfter <= sf.oppMobBefore - 3 ? 'Squeeze: cuts the opponent\'s options (' + sf.oppMobBefore + '→' + sf.oppMobAfter + ' legal moves) without allowing counterplay.' : sf.improve ? 'Squeeze: improves your worst piece first, then asks the opponent what to do.' : 'Squeeze: a safe, restraining move that keeps every weakness fixed.';
-  else reason = sf.forcing >= 1 ? 'Active and forcing, the Magician\'s first instinct.' : sf.imbalance > 0 ? 'Keeps imbalances on the board, where creativity pays.' : 'Sound and purposeful, while keeping chances alive.';
-  return { uci, mode, objective: uci === best.pv[0], reason, lossVsBest: wBest - lineWP(top.l), line: top.l };
-}
-
 G.Core = {
   VAL, NAME, LETTER, SIDE, fOf, rOf, sq, other, load, withTurn, pieceList, material, balance, kingSq, att, uciObj, tryMove, toUci, pvSan, lineText, sanOf,
   winPct, lineWP, moveAcc, gameAcc, fmtEval, phaseOf, endgameType, features, detectMotifs, analyseGame, terminalOf, wpOfEval, wp2OfEval,
-  magicianPick, positionCharacter, styleFeatures, MODE_LABEL, isSacrifice
+  positionCharacter, isSacrifice
 };
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -4340,15 +4288,17 @@ const META = new Set(['Quiet Move', 'Material Win', 'Endgame Tactic', 'Simplific
 
 /* ---------- 9 playing styles ---------- */
 const STYLES = {
-  Attacking: { plays: 'Goes straight for the king. Brings pieces towards it, opens lines with pawn storms and sacrifices, and keeps the initiative even at a material cost.', who: ['Mikhail Tal', 'Garry Kasparov', 'Rashid Nezhmetdinov', 'Alexei Shirov', 'Alireza Firouzja'], improve: ['Study classic attacking games (Tal, Kasparov) and ask why each piece joins the attack.', 'Train Attacking the Castled King, Sacrifice and Mate in 2/3 puzzles.', 'Learn when an attack is premature: count attackers against defenders first.', 'Book: "The Art of Attack in Chess" (Vladimir Vuković).'] },
-  Positional: { plays: 'Wins with structure: weak squares, pawn weaknesses, good against bad pieces. Accumulates small edges and avoids unnecessary risk.', who: ['Anatoly Karpov', 'Tigran Petrosian', 'José Raúl Capablanca', 'Magnus Carlsen'], improve: ['Study pawn structures and the plans that go with them.', 'Keep calculating: positional players most often lose to tactics they did not see.', 'Train Defense and Hanging Piece puzzles to protect your edges.', 'Book: "Chess Structures: A Grandmaster Guide" (Mauricio Flores Rios).'] },
-  Technical: { plays: 'Converts. Strong in endgames and simplified positions, and turns small advantages into wins without drama.', who: ['Akiba Rubinstein', 'Ulf Andersson', 'Vladimir Kramnik', 'Magnus Carlsen'], improve: ['Master the theoretical endgames (Lucena, Philidor, opposition).', 'Play out won and drawn positions against an engine.', 'Train Endgame Tactic and Pawn Promotion puzzles.', 'Book: "Silman\'s Complete Endgame Course" (Jeremy Silman).'] },
-  Calculating: { plays: 'Trusts concrete lines. Finds the forcing sequence and plays sharp positions accurately when the tree of variations is wide.', who: ['Fabiano Caruana', 'Garry Kasparov', 'Alexander Alekhine', 'Veselin Topalov'], improve: ['Solve hard puzzles without moving the pieces: candidate moves, then forcing replies.', 'Write down your lines in long games and compare with the engine.', 'Train Mate in 3+, Removal of the Defender and Zwischenzug puzzles.', 'Book: "Grandmaster Preparation: Calculation" (Jacob Aagaard).'] },
-  Tricky: { plays: 'Sets problems. Chooses moves that are hard to meet, sets traps, and turns lost positions into swindles.', who: ['Hikaru Nakamura', 'Frank Marshall', 'Emanuel Lasker', 'Baadur Jobava'], improve: ['Keep the tricks, but check that your trap isn\'t simply bad if they see it.', 'Study defence so you can survive when a trick fails.', 'Train Defense, Perpetual Check and Stalemate puzzles.', 'Book: "Chess for Tigers" (Simon Webb).'] },
-  Dynamic: { plays: 'Values activity and initiative over static factors. Happy with imbalanced material, opposite-side castling and positions in motion.', who: ['Garry Kasparov', 'Levon Aronian', 'David Bronstein', 'Richard Rapport'], improve: ['Learn which imbalances favour you (bishop pair, passed pawns, initiative).', 'Review games where your initiative ran out, and find the moment it was lost.', 'Train Exchange Sacrifice, Clearance and Interference puzzles.', 'Book: "Dynamic Chess Strategy" (Mihai Suba).'] },
-  Practical: { plays: 'Plays the clock and the opponent as well as the board. Chooses reliable moves, scores well under time pressure and rarely collapses.', who: ['Emanuel Lasker', 'Magnus Carlsen', 'Viktor Korchnoi', 'Hikaru Nakamura'], improve: ['Build an opening repertoire you know deeply, to save clock time.', 'Use a fixed thinking routine on critical moves and play fast on obvious ones.', 'Train Puzzle Rush style speed sets plus Defense puzzles.', 'Book: "The Seven Deadly Chess Sins" (Jonathan Rowson).'] },
-  Intuitive: { plays: 'Plays fast and well by feel. Pattern recognition does most of the work; strong in positions that "look right".', who: ['José Raúl Capablanca', 'Viswanathan Anand', 'Boris Spassky', 'Magnus Carlsen'], improve: ['Feed your intuition: play through many master games quickly.', 'Double-check intuitive moves in sharp positions, where intuition fails most.', 'Train high volumes of themed puzzles for pattern storage.', 'Book: "Improve Your Chess Pattern Recognition" (Arthur van de Oudeweetering).'] },
-  Logical: { plays: 'Plays by clear principles and plans. Consistent, steady accuracy, few wild swings, and every move has a reason.', who: ['Mikhail Botvinnik', 'Akiba Rubinstein', 'Vladimir Kramnik', 'Wilhelm Steinitz'], improve: ['Add calculation to your planning: plans fail to concrete tactics.', 'Study annotated games that explain plans move by move.', 'Train Quiet Move and Defense puzzles.', 'Book: "Logical Chess: Move by Move" (Irving Chernev).'] }
+  // "plays" follows the definitions in the Chess.com thread "Chess styles in depth" (2015), in Chess Lens's words;
+  // "thread" lists that thread's example players; "who" adds famous players often described this way.
+  Technical: { plays: 'Plays familiar openings they know inside out and steers for positions they understand; positionally grounded. Can feel uneasy in unfamiliar territory and may concede something to avoid being attacked.', thread: ['GM Igor Novikov', 'GM Alex Wojtkiewicz', 'IM John Donaldson'], who: ['Akiba Rubinstein', 'Ulf Andersson', 'Vladimir Kramnik'], improve: ['Widen your comfort zone: play one unfamiliar opening a week in casual games.', 'Practise defending, so that you never concede positions just to avoid an attack.', 'Train Defense and Endgame Tactic puzzles.', 'Book: "Silman\'s Complete Endgame Course" (Jeremy Silman).'] },
+  Positional: { plays: 'Varies openings and relies on broad understanding: structure, weak squares and good against bad pieces. The difference from the technical player is mostly psychological.', thread: ['GM Yasser Seirawan', 'GM Joel Benjamin', 'GM Julio Becerra'], who: ['Anatoly Karpov', 'Tigran Petrosian', 'José Raúl Capablanca'], improve: ['Keep calculating: positional players most often lose to tactics they did not see.', 'Study pawn structures and the plans that go with them.', 'Train Defense and Hanging Piece puzzles to protect your edges.', 'Book: "Chess Structures: A Grandmaster Guide" (Mauricio Flores Rios).'] },
+  Attacking: { plays: 'At home with the initiative and doesn\'t always need heavy calculation to attack. Can struggle against solid technical players, but once through the defences often lands a knockout.', thread: ['GM Larry Christiansen', 'WIM Jennifer Shahade', 'FM Dmitry Zilberstein'], who: ['Mikhail Tal', 'Garry Kasparov', 'Rashid Nezhmetdinov', 'Alireza Firouzja'], improve: ['Study classic attacking games and ask why each piece joins the attack.', 'Learn when an attack is premature: count attackers against defenders first.', 'Train Attacking the Castled King, Sacrifice and Mate in 2/3 puzzles.', 'Book: "The Art of Attack in Chess" (Vladimir Vuković).'] },
+  Calculating: { plays: 'Works hard over the board and trusts raw calculation, sometimes at the cost of intuition and the clock.', thread: ['GM Alex Ivanov', 'GM Gregory Kaidanov', 'GM Walter Browne'], who: ['Fabiano Caruana', 'Garry Kasparov', 'Veselin Topalov'], improve: ['Build pattern knowledge so you calculate less in familiar positions and save the clock.', 'Use candidate-move discipline: list options first, then calculate each once.', 'Train Mate in 3+, Removal of the Defender and Zwischenzug puzzles.', 'Book: "Grandmaster Preparation: Calculation" (Jacob Aagaard).'] },
+  Tricky: { plays: 'Plays unorthodox, confusing moves and is always hunting for traps. The unorthodoxy, more than the calculation or the attack, is what marks this style.', thread: ['GM Alex Shabalov', 'GM Julian Hodgson', 'GM Pavel Blatny', 'IM Yuri Lapshun'], who: ['Hikaru Nakamura', 'Frank Marshall', 'Baadur Jobava'], improve: ['Keep the tricks, but check that the trap isn\'t simply bad if they see it.', 'Study defence so you can survive when a trick fails.', 'Train Defense, Perpetual Check and Stalemate puzzles.', 'Book: "Chess for Tigers" (Simon Webb).'] },
+  Dynamic: { plays: 'Well rounded but leaning aggressive and tactical, with enterprising, double-edged openings; still comfortable when the position goes dry.', thread: ['GM Hikaru Nakamura', 'GM Nick de Firmian', 'FM David Pruess'], who: ['Garry Kasparov', 'Levon Aronian', 'Richard Rapport'], improve: ['Learn which imbalances favour you (bishop pair, passed pawns, initiative).', 'Review games where your initiative ran out, and find the moment it was lost.', 'Train Exchange Sacrifice, Clearance and Interference puzzles.', 'Book: "Dynamic Chess Strategy" (Mihai Suba).'] },
+  Practical: { plays: 'Plays fast to put the opponent on the clock and steers away from the opponent\'s strengths; often has real gaps in opening theory.', thread: ['GM Leonid Yudasin', 'IM Jay Bonin'], who: ['Emanuel Lasker', 'Viktor Korchnoi', 'Magnus Carlsen'], improve: ['Fill the theory holes in your main lines so speed isn\'t built on sand.', 'Keep your clock edge, but slow down at the critical moments.', 'Train speed sets (Puzzle Rush) plus Defense puzzles.', 'Book: "The Seven Deadly Chess Sins" (Jonathan Rowson).'] },
+  Intuitive: { plays: 'Sees where the pieces belong and moves quickly, but can lean on instinct too much when a position demands hard work.', thread: ['GM John Fedorowicz'], who: ['José Raúl Capablanca', 'Viswanathan Anand', 'Boris Spassky'], improve: ['Feed your intuition: play through many master games quickly.', 'Double-check intuitive moves in sharp positions, where intuition fails most.', 'Train high volumes of themed puzzles for pattern storage.', 'Book: "Improve Your Chess Pattern Recognition" (Arthur van de Oudeweetering).'] },
+  Logical: { plays: 'Looks for the objectively best move. Solid in every phase but rarely spectacular, and adapts well to unfamiliar positions.', thread: ['GM Jonathan Rowson', 'IM Vinay Bhat'], who: ['Mikhail Botvinnik', 'Vladimir Kramnik', 'Wilhelm Steinitz'], improve: ['Add some risk: in equal positions choose the move that asks the opponent questions.', 'Study annotated games that explain plans move by move.', 'Train Quiet Move and Defense puzzles.', 'Book: "Logical Chess: Move by Move" (Irving Chernev).'] }
 };
 
 /* ---------- aggregation ---------- */
@@ -4450,7 +4400,8 @@ function aggregate(games) {
     timeline.push({ t: meta.endTime, acc: ya, peer: pa, rating: meta.userRating });
   }
   timeline.sort((a, b) => a.t - b.t);
-  return { S, openings, results, timeline, examples, n: games.length, avgRating: mean(ratings), avgOpp: mean(oppRatings), minRating: Math.min(...ratings), maxRating: Math.max(...ratings) };
+  const conc = ['w', 'b'].map(c => { const o = Object.values(openings).filter(x => x.color === c).sort((a, b) => b.n - a.n); const n = o.reduce((t, x) => t + x.n, 0); return n >= 5 ? (o.slice(0, 2).reduce((t, x) => t + x.n, 0)) / n : null; }).filter(x => x != null);
+  return { conc: conc.length ? mean(conc) : null, S, openings, results, timeline, examples, n: games.length, avgRating: mean(ratings), avgOpp: mean(oppRatings), minRating: Math.min(...ratings), maxRating: Math.max(...ratings) };
 }
 
 /* ---------- derived metrics ---------- */
@@ -4525,8 +4476,9 @@ function strengthsWeaknesses(M) {
 }
 
 /* ---------- style ---------- */
-function styleProfile(M) {
+function styleProfile(M, A) {
   const Y = M.you, P = M.peers;
+  const phaseSd = o => { const v = [o.opening, o.middlegame, o.endgame].filter(x => x != null); return v.length >= 2 ? std(v) : null; };
   const z = (y, p, scale) => (y == null || p == null) ? 0 : Math.max(-3, Math.min(3, (y - p) / scale));
   const ind = {
     forcing: z(Y.forcing, P.forcing, 0.04), kz: z(Y.kz, P.kz, 0.15), adv: z(Y.adv, P.adv, 0.25), sacs: z(Y.sacs, P.sacs, 0.25),
@@ -4535,18 +4487,21 @@ function styleProfile(M) {
     trap: z(Y.trap, P.trap, 0.06), saves: z(Y.saves, P.saves, 0.15), pressure: z(Y.pressure, P.pressure, 0.02),
     imb: z(Y.imb, P.imb, 0.05), fast: z(Y.fast, P.fast, 4), timeUse: z(Y.timeUse, P.timeUse, 0.3),
     consistency: -z(Y.consistency, P.consistency, 2), blunders: -z(Y.blunders, P.blunders, Math.max(0.6, (P.blunders || 1) * 0.4)),
-    results: z(Y.score != null && Y.exp != null ? Y.score - Y.exp : null, 0, 0.08), lowTime: z(Y.lowTime, P.lowTime, 5)
+    results: z(Y.score != null && Y.exp != null ? Y.score - Y.exp : null, 0, 0.08), lowTime: z(Y.lowTime, P.lowTime, 5),
+    repertoire: A && A.conc != null ? Math.max(-3, Math.min(3, (A.conc - 0.55) / 0.15)) : 0,
+    clockEdge: z(P.moves ? P.nLowTime / P.moves : null, Y.moves ? Y.nLowTime / Y.moves : null, 0.03),
+    balance: -z(phaseSd(Y), phaseSd(P), 2), sharpOpen: z(Y.opening != null && Y.nOpening ? Y.forcing : null, P.forcing, 0.04)
   };
   const raw = {
     Attacking: 0.35 * ind.forcing + 0.35 * ind.kz + 0.2 * ind.sacs + 0.1 * ind.adv,
-    Calculating: 0.5 * ind.sharp + 0.3 * ind.tactics + 0.2 * ind.mates,
-    Positional: 0.6 * ind.quiet - 0.2 * ind.forcing + 0.2 * ind.consistency,
-    Technical: 0.55 * ind.endgame + 0.45 * ind.conversion,
+    Calculating: 0.4 * ind.sharp + 0.25 * ind.tactics + 0.15 * ind.mates + 0.2 * ind.timeUse,
+    Positional: 0.5 * ind.quiet - 0.2 * ind.forcing + 0.15 * ind.consistency - 0.15 * ind.repertoire,
+    Technical: 0.35 * ind.endgame + 0.3 * ind.conversion + 0.2 * ind.repertoire + 0.15 * ind.quiet,
     Tricky: 0.5 * ind.trap + 0.3 * ind.saves + 0.2 * ind.pressure,
-    Dynamic: 0.4 * ind.imb + 0.3 * ind.sacs + 0.3 * ind.pressure,
-    Practical: 0.4 * ind.results + 0.3 * ind.lowTime + 0.3 * ind.saves,
+    Dynamic: 0.3 * ind.imb + 0.25 * ind.sacs + 0.25 * ind.pressure + 0.2 * ind.balance,
+    Practical: 0.3 * ind.results + 0.25 * ind.clockEdge + 0.2 * ind.lowTime + 0.15 * ind.saves - 0.1 * ind.timeUse,
     Intuitive: 0.6 * ind.fast - 0.4 * ind.timeUse,
-    Logical: 0.5 * ind.consistency + 0.5 * ind.blunders
+    Logical: 0.4 * ind.consistency + 0.35 * ind.blunders + 0.25 * ind.balance
   };
   const ranked = Object.entries(raw).map(([k, v]) => ({ style: k, score: Math.round(Math.max(3, Math.min(97, 50 + 22 * v))) })).sort((a, b) => b.score - a.score);
   // Chess.com personality axes (Magician = attacking, emotional, studious)
@@ -4556,7 +4511,9 @@ function styleProfile(M) {
     studious: Math.round(Math.max(0, Math.min(100, 50 + 18 * (raw.Calculating + raw.Technical + raw.Logical - raw.Tricky - raw.Intuitive) / 1.5))),
     intuitive: Math.round(Math.max(0, Math.min(100, 50 + 18 * (raw.Intuitive - raw.Calculating))))
   };
-  return { ranked, primary: ranked[0], secondary: ranked[1], ind, axes };
+  // the thread's tenth category: no clear style yet
+  const forming = ranked[0].score < 57;
+  return { ranked, primary: ranked[0], secondary: ranked[1], ind, axes, forming };
 }
 
 /* ---------- puzzle focus ---------- */
@@ -4733,7 +4690,7 @@ function explainAttempt(fen, attempt, after, bestLine, prevMove) {
   res.verdict = loss < 8 ? 'inaccurate' : loss < 18 ? 'mistake' : 'blunder';
   const ref = after.pv || [];
   const tags = ref.length ? detectMotifs(fenAfter, ref[0], ref.slice(1), { mate: after.mate, wpBest: winPct(after.cp, after.mate), prevMove: m && { to: m.to, captured: m.captured } }) : [];
-  const lost = -materialAfter(fenAfter, ref, 7) * -1; // opponent POV gain
+  const lost = materialAfter(fenAfter, ref, 7); // material the opponent gains along the refutation
   const bits = [];
   const t = motifSentence(tags);
   if (after.mate != null && after.mate > 0) bits.push('It allows a forced mate in ' + after.mate + '.');
@@ -5146,7 +5103,7 @@ const STORE = new Map(); // key -> analysed game record
 /* ---------------- style layers ---------------- */
 let LAYERS_READY = null, TESTSET = [];
 function activeLayer() { return LS.get('layer', 'magician'); }
-function setLayer(id) { LS.set('layer', id); const el = $('#engState'); if (el && Engine.state.status === 'ready') el.textContent = 'Stockfish 19 · ' + C.layerFor(id).name + ' layer'; }
+function setLayer(id) { LS.set('layer', id); LESSONS = null; const el = $('#engState'); if (el && Engine.state.status === 'ready') el.textContent = 'Stockfish 19 · ' + C.layerFor(id).name + ' layer'; }
 async function loadLayers() {
   if (LAYERS_READY) return LAYERS_READY;
   LAYERS_READY = (async () => {
@@ -5472,7 +5429,7 @@ function buildReport() {
   const list = gamesFor(s.user);
   if (!list.length) return null;
   const A = C.aggregate(list.map(r => ({ meta: r.meta, recs: r.recs })));
-  const M = C.metrics(A); const SW = C.strengthsWeaknesses(M); const ST = C.styleProfile(M); const PF = C.puzzleFocus(M);
+  const M = C.metrics(A); const SW = C.strengthsWeaknesses(M); const ST = C.styleProfile(M, A); const PF = C.puzzleFocus(M);
   const CA = C.mistakeCauses(list.map(r => ({ meta: r.meta, recs: r.recs })));
   REPORT = { A, M, SW, ST, PF, CA, list, user: s.user, floor: s.floor, classes: s.classes };
   REPORT_DIRTY = false; LESSONS = null;
@@ -5619,9 +5576,11 @@ function renderStyle() {
   if (R) {
     const ST = R.ST, top = ST.primary, sec = ST.secondary, info = C.STYLES[top.style];
     const near = nearestPersonality(Object.fromEntries(AXES.map(([k]) => [k, (ST.axes[k] - 50) / 50])));
-    h += '<div class="sec"><div class="wrap"><h2>What your games say</h2><div class="grid2"><div><p>Strongest style signal: <b>' + esc(top.style) + '</b> (' + top.score + '/100), then ' + esc(sec.style) + ' (' + sec.score + '). Closest personality from your games: <b>' + esc(near[0].p.name) + '</b>.</p><p class="note">' + esc(info.plays) + '</p><div class="rank">' + ST.ranked.map((r, i) => '<div class="r' + (i === 0 ? ' top' : '') + '"><span>' + esc(r.style) + '</span><div class="b" style="width:' + r.score + '%"></div><b>' + r.score + '</b></div>').join('') + '</div><p class="note">50 means "like your peers".</p></div>' +
-      '<div><h3>How ' + esc(top.style.toLowerCase()) + ' players improve</h3><ul>' + info.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><p class="note">Plays like this: ' + esc(info.who.join(', ')) + '.</p></div></div></div></div>';
+    h += '<div class="sec"><div class="wrap"><h2>What your games say</h2><div class="grid2"><div><p>' + (ST.forming ? 'No style stands out clearly yet, which the styles thread calls a <b>Young</b> player: a style still forming. Leaning ' : 'Strongest style signal: ') + '<b>' + esc(top.style) + '</b> (' + top.score + '/100), then ' + esc(sec.style) + ' (' + sec.score + '). Closest personality from your games: <b>' + esc(near[0].p.name) + '</b>.</p><p class="note">' + esc(info.plays) + '</p><div class="rank">' + ST.ranked.map((r, i) => '<div class="r' + (i === 0 ? ' top' : '') + '"><span>' + esc(r.style) + '</span><div class="b" style="width:' + r.score + '%"></div><b>' + r.score + '</b></div>').join('') + '</div><p class="note">50 means "like your peers".</p></div>' +
+      '<div><h3>How ' + esc(top.style.toLowerCase()) + ' players improve</h3><ul>' + info.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><p class="note">Examples in the styles thread: ' + esc(info.thread.join(', ')) + '. Famous players often described this way: ' + esc(info.who.join(', ')) + '.</p></div></div></div></div>';
   } else h += '<div class="sec"><div class="wrap"><p class="mute">Analyse games to see the style your games actually show.</p></div></div>';
+  // nine styles, as defined in the styles thread
+  h += '<div class="sec"><div class="wrap"><h2>The nine styles</h2><p class="lead">Definitions follow the Chess.com forum thread "Chess styles in depth", in Chess Lens\'s words.</p>' + Object.entries(C.STYLES).map(([k, v]) => '<div class="sty"><h3>' + esc(k) + '</h3><p>' + esc(v.plays) + '</p><p class="note">Thread examples: ' + esc(v.thread.join(', ')) + ' · Famous examples: ' + esc(v.who.join(', ')) + '</p><details><summary>How to improve</summary><ul>' + v.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></details></div>').join('') + '</div></div>';
   // 4. layer library
   h += '<div class="sec"><div class="wrap"><h2>Engine layers</h2><p class="lead">One layer per Chess.com personality, each modelled on a master. Pick the player you want to become; the engine will suggest that player\'s kind of move whenever several moves are equally good.</p><div class="layers">' +
     C.PERSONALITIES.map(p => { const l = C.layerFor(p.id); return '<div class="lay' + (p.id === L.id ? ' on' : '') + '"><div class="row" style="justify-content:space-between"><h3 style="margin:0">' + esc(p.name) + '</h3>' + (p.id === L.id ? '<span class="tag">In use</span>' : '') + '</div><div class="note">' + esc(p.gm) + (p.gmSrc === 'chesscom' ? ' · Chess.com\'s match' : '') + ' · style: ' + esc(p.style) + '</div><p style="font-size:14px">' + esc(p.blurb) + '</p>' + axisHTML(axObj(p.ax), null, false).replace(/class="me"/g, 'class="me lay"') + '<p class="note">' + (l.fit ? 'Tuned on ' + l.fit.n + ' of ' + esc(l.fit.from) + '\'s decisions' : 'Hand-tuned') + (l.modes ? ' · Firouzja / Karpov modes' : '') + '</p>' + (p.id !== L.id ? '<button type="button" data-use="' + esc(p.id) + '">Use this layer</button>' : '') + '</div>'; }).join('') +
@@ -5739,6 +5698,12 @@ function buildLessons() {
   L.push({ id: 'karpov', title: 'The Karpov squeeze', sub: 'Quiet positions with an edge: find the restraining move a world champion played.', concept: ['When you are slightly better and there are no tactics, take away the opponent\'s good moves before making your own plans.', 'Ask: what does my opponent want to do next? Can I prevent it while improving my worst piece?'], items: fill(sq.filter(p => p.star === 'Karpov').concat(sq.filter(p => p.star !== 'Karpov')), 'sq', 7).map(masterItem), tol: 4 });
   if (!L.some(l => l.id === 'def')) L.push({ id: 'def', title: 'Only-move defence', sub: 'When one move holds and every other loses. From Karpov, Carlsen, Kasparov and more.', concept: C.THEMES.Defense, items: fill(pack.filter(p => p.kind === 'defense' && p.phase !== 'endgame'), 'def', 7).map(masterItem) });
   if (!L.some(l => l.id === 'eg')) L.push({ id: 'eg', title: 'Endgame technique', sub: 'Precise winning moves in master endgames (Capablanca, Carlsen, Karpov).', concept: ['Endgames reward precise, patient technique: activate the king, create a passed pawn, and cut off the enemy king.', 'Before moving, ask: where is my king going, which pawn becomes passed, what does my opponent want?'], items: fill(pack.filter(p => p.kind === 'technique'), 'eg', 7).map(masterItem) });
+  const lay = C.layerFor(activeLayer()), star = lay.personality.data;
+  if (star) {
+    const mine = pack.filter(p => p.star === star && p.kind !== 'technique');
+    const nm = star === 'Kasparov' && lay.personality.gm !== 'Garry Kasparov' ? 'Kasparov (closest to ' + lay.name.replace('The ', 'the ') + ')' : star;
+    if (mine.length >= 4) L.unshift({ id: 'layer_' + star, title: 'Think like ' + nm, sub: 'Critical moments from ' + star + '\'s own games, the master behind your ' + lay.name.replace('The ', '') + ' layer.', concept: [lay.personality.blurb, 'For each position, decide first what ' + star + ' would care about here, then find the move.'], items: fill(mine, 'lay' + star, 7).map(masterItem) });
+  }
   if (R && R.SW.strengths[0]) {
     const s = R.SW.strengths[0]; const t = s.key.startsWith('theme_') ? s.key.slice(6) : null;
     const m = t ? byTheme(t, ['tactic']) : pack.filter(p => p.kind === 'tactic' && p.pv.length >= 7);
@@ -5905,6 +5870,25 @@ function openReview(r) {
     const e = r.evals[rec.i], e1 = r.evals[rec.i + 1];
     const who = rec.side === me ? 'You' : r.meta.oppName;
     let h = '<div class="card"><h3>' + badge(rec.cls) + ' ' + rec.fullmove + (rec.side === 'w' ? '. ' : '… ') + esc(rec.san) + ' · ' + esc(rec.cls) + '</h3><p class="note">' + esc(who) + ' · winning chances ' + Math.round(rec.wpBefore) + '% → ' + Math.round(rec.wpAfter) + '%' + (rec.spent != null ? ' · ' + Math.round(rec.spent) + 's used' : '') + '</p>';
+    if (rec.side === me && rec.loss >= 10) {
+      const ctx = [];
+      const prv = recs[rec.i - 1];
+      const mySp = recs.filter(x => x.side === me && x.spent != null).map(x => x.spent).sort((a, b) => a - b); const md = mySp.length ? mySp[Math.floor(mySp.length / 2)] : null;
+      if (rec.spent != null && md && rec.spent < 0.5 * md) ctx.push('played fast (' + Math.round(rec.spent) + 's, your usual is ' + Math.round(md) + 's)' + (rec.gap >= 12 ? ' in a position where only one move worked' : ''));
+      if (rec.spent != null && md && rec.spent > 2.5 * md) ctx.push('came after a long think (' + Math.round(rec.spent) + 's)');
+      if (rec.clock != null && r.meta.base && rec.clock <= Math.max(10, Math.min(60, 0.1 * r.meta.base + 2 * (r.meta.inc || 0)))) ctx.push('your clock was low (' + Math.round(rec.clock) + 's left)');
+      if (prv && prv.captured) ctx.push('right after the opponent captured');
+      if (prv && prv.loss >= 15) ctx.push('right after the opponent blundered');
+      if (recs.slice(Math.max(0, rec.i - 6), rec.i).some(x => x.side === me && x.loss >= 10)) ctx.push('within a few moves of your previous mistake');
+      if (rec.wpBefore >= 75) ctx.push('you were clearly winning');
+      if (rec.wpBefore <= 25) ctx.push('you were already worse');
+      if (rec.threatIgnored) ctx.push('a piece was already under attack and stayed en prise');
+      if (rec.hope) ctx.push('it was an attacking move and the reply was not checked');
+      if (rec.refBackward) ctx.push('the punishing move was a backward move');
+      if (rec.refPiece === 'n') ctx.push('the punishment was a knight move');
+      if (rec.missedForcing) ctx.push('a forcing win (check or capture) was available');
+      if (ctx.length) h += '<p><b>Why it probably happened:</b> ' + esc(ctx.join('; ')) + '. See the Report tab for whether this is a pattern for you.</p>';
+    }
     if (e && !e.terminal && e.best) {
       const bestLine = { pv: e.pv || [e.best], cp: e.cp, mate: e.mate };
       if (rec.uci !== e.best && rec.loss >= 2 && e1 && !e1.terminal) {
@@ -5970,7 +5954,7 @@ function savedNote() {
 function askFloor(s, then) {
   const box = $('#modalBox');
   box.innerHTML = '<h3>Which games should count?</h3><label style="font-weight:600;display:grid;gap:6px">Ignore games where you were rated below<input id="floorAsk" type="number" inputmode="numeric" min="0" max="3500" value="' + (s.floor || 0) + '"></label><p class="note">For example, enter 800 to analyse only games where your Chess.com rating was 800 or higher at the time.</p><div class="row"><button type="button" id="fCancel">Cancel</button><button type="button" class="go" id="fOk">Find games</button></div>';
-  $('#modal').classList.add('on'); setTimeout(() => $('#floorAsk').focus(), 50);
+  $('#modal').classList.add('on'); setTimeout(() => { const el = $('#floorAsk'); if (el) el.focus(); }, 50);
   $('#fCancel').onclick = () => $('#modal').classList.remove('on');
   const ok = () => { s.floor = Math.max(0, +$('#floorAsk').value || 0); LS.set('settings', s); $('#modal').classList.remove('on'); then(s); };
   $('#fOk').onclick = ok; $('#floorAsk').onkeydown = e => { if (e.key === 'Enter') ok(); };
@@ -6017,7 +6001,7 @@ function onSubmit(e) {
       confirmStart(s2, found, () => runAnalysis(s2.user, found.games, s2.depth));
     } catch (err) {
       $('#progCard').hidden = true;
-      if (err.blocked) showImport(s2, 'This copy of the app is hosted where it can\'t contact Chess.com, so load your games from files: tap each month you played to download it from Chess.com, then come back and choose the files.');
+      if (err.blocked) showImport(s2, 'Chess.com couldn\'t be reached from this page (offline, blocked by the network, or hosted somewhere that blocks outside requests). Try again in a moment, or load your games from files: tap each month you played to download it from Chess.com, then come back and choose the files.');
       else if (err.status === 404) $('#savedNote').textContent = 'Chess.com has no player called "' + s2.user + '".';
       else $('#savedNote').textContent = 'Couldn\'t reach Chess.com: ' + err.message;
     }
