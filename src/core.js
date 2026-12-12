@@ -615,9 +615,9 @@ function positionCharacter(fen, lines) {
   const l1 = lines[0], l2 = lines[1];
   const w1 = lineWP(l1), w2 = lineWP(l2);
   const volatile = l2 && Math.abs(w1 - w2) > 6;
-  if (sharpKing || oppCastle || (forcing && volatile)) return 'firouzja';
+  if (sharpKing || oppCastle || (forcing && volatile)) return 'sharp';
   const cp = l1 && l1.cp != null ? l1.cp : (l1 && l1.mate ? 999 : 0);
-  if (cp >= 25 && cp <= 260 && !F[op].enPrise.length && !F[me].enPrise.length && (!l2 || Math.abs(w1 - w2) < 6)) return 'karpov';
+  if (cp >= 25 && cp <= 260 && !F[op].enPrise.length && !F[me].enPrise.length && (!l2 || Math.abs(w1 - w2) < 6)) return 'quiet';
   return 'balanced';
 }
 G.Core = {

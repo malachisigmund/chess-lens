@@ -68,12 +68,29 @@ const STYLES = {
 
 /* ---------- aggregation ---------- */
 function newSide() {
-  return { moves: 0, accs: [], cls: {}, phase: {}, piece: {}, color: { w: [], b: [] }, time: { low: [], normal: [] }, speed: { fast: [], normal: [], slow: [] }, quiet: [], sharp: [], themes: {}, allowed: {}, tactic: { n: 0, found: 0 }, defense: { n: 0, found: 0 }, mates: { n: 0, found: 0 }, losses: [], checksCaps: 0, kz: 0, adv: 0, imb: 0, sacs: 0, trapsSet: 0, trapsWorked: 0, pressureMade: 0, games: 0, gameAccs: [], winning: 0, converted: 0, losing: 0, saved: 0, spentRatio: [], timeouts: 0, score: 0, expScore: 0, blunders: 0, mistakes: 0 };
+  return { gl: { wins: 0, attackWins: 0, shortWins: 0, endgameWins: 0, gambits: 0, early: 0, earlyMessy: 0, steer: 0, steerN: 0, longCastle: 0, castled: 0, qTrades: 0, qTradeInit: 0 }, mx: { n: 0, withNext: 0, problems: 0, cracks: 0, practical: 0, acc: [], tempo: [] }, calmTempo: [], tricks: 0, moves: 0, accs: [], cls: {}, phase: {}, piece: {}, color: { w: [], b: [] }, time: { low: [], normal: [] }, speed: { fast: [], normal: [], slow: [] }, quiet: [], sharp: [], themes: {}, allowed: {}, tactic: { n: 0, found: 0 }, defense: { n: 0, found: 0 }, mates: { n: 0, found: 0 }, losses: [], checksCaps: 0, kz: 0, adv: 0, imb: 0, sacs: 0, trapsSet: 0, trapsWorked: 0, pressureMade: 0, games: 0, gameAccs: [], winning: 0, converted: 0, losing: 0, saved: 0, spentRatio: [], timeouts: 0, score: 0, expScore: 0, blunders: 0, mistakes: 0 };
 }
 function push(o, k, v) { (o[k] = o[k] || []).push(v); }
 function mean(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; }
 function median(a) { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return b[Math.floor(b.length / 2)]; }
 function std(a) { const m = mean(a); return a.length > 1 ? Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)) : 0; }
+// A "messy" position: at least two of: something en prise, a king in danger, opposite-side castling,
+// only one good move (critical), several checks available, unbalanced material. Cached on the move record.
+function isMessy(r) {
+  if (r._messy != null) return r._messy;
+  let n = 0;
+  const F = C.features(r.fen);
+  if (F) {
+    const me = r.side;
+    if (F.w.enPrise.length || F.b.enPrise.length) n++;
+    if (Math.max(F.w.kingDanger, F.b.kingDanger) >= 22) n++;
+    if (F.w.castled && F.b.castled && ((F.w.kingSq || 'e')[0] >= 'f') !== ((F.b.kingSq || 'e')[0] >= 'f')) n++;
+    if (F[me].checks.length >= 2) n++;
+  }
+  if (r.gap >= 8) n++;
+  if (r.imbalance) n++;
+  return (r._messy = n >= 2);
+}
 
 function openingName(meta) {
   const u = meta.ecoUrl || '';
@@ -89,6 +106,29 @@ function openingName(meta) {
   return { name, family };
 }
 
+// Game-level evidence for one side of one game: how it won, its opening choices, castling, queen trades,
+// and whether its moves steered into messy positions.
+function gameLevel(g, rs, gl, side, res) {
+  const R = g.recs, last = R[R.length - 1];
+  if (res === 'win') {
+    gl.wins++;
+    const mine = R.slice(-12).filter(r => r.side === side);
+    if (/#/.test(last.san) || mine.filter(r => r.check).length >= 2 || mine.some(r => (r.kzAfter || 0) >= 5)) gl.attackWins++;
+    if (last.fullmove <= 30) gl.shortWins++;
+    if (last.phase === 'endgame') gl.endgameWins++;
+  }
+  // gambit: down material for at least three of the side's own moves within the first 12 moves, without standing worse
+  let down = 0, gambit = false;
+  for (const r of rs) { if (r.fullmove > 12) break; if (r.bal != null && r.bal <= -1 && r.wpAfter >= 40) { if (++down >= 3) gambit = true; } else down = 0; }
+  if (gambit) gl.gambits++;
+  for (const r of rs) if (r.fullmove <= 15 && !r.forced) { gl.early++; if (isMessy(r)) gl.earlyMessy++; }
+  // steering: after this side's move, is the opponent's position messy?
+  for (const r of rs) { const nx = R[r.i + 1]; if (nx && !nx.forced) { gl.steerN++; if (isMessy(nx)) gl.steer++; } }
+  const cs = rs.find(r => /^O-O/.test(r.san)); if (cs) { gl.castled++; if (cs.san.startsWith('O-O-O')) gl.longCastle++; }
+  // early queen trade (by move 25): who started it
+  const qi = R.findIndex(r => r.captured === 'q' && r.fullmove <= 25);
+  if (qi >= 0 && R[qi + 1] && R[qi + 1].captured === 'q') { gl.qTrades++; if (R[qi].side === side) gl.qTradeInit++; }
+}
 function aggregate(games) {
   const S = { you: newSide(), peers: newSide() };
   const openings = {}; const results = { win: 0, draw: 0, loss: 0, byColor: { w: { win: 0, draw: 0, loss: 0 }, b: { win: 0, draw: 0, loss: 0 } }, byClass: {} };
@@ -115,6 +155,7 @@ function aggregate(games) {
       if (res === 'loss' && /time/i.test(meta.termination || '')) s.timeouts++;
       const spents = rs.map(r => r.spent).filter(x => x != null);
       const med = median(spents);
+      gameLevel(g, rs, s.gl, who === 'you' ? me : (me === 'w' ? 'b' : 'w'), res);
       for (const r of rs) {
         s.moves++;
         if (r.cls !== 'Forced' && r.cls !== 'Book') s.accs.push(r.acc);
@@ -134,6 +175,15 @@ function aggregate(games) {
           (ratio < 0.5 ? s.speed.fast : ratio > 2 ? s.speed.slow : s.speed.normal).push(r.acc);
         }
         if (r.gap >= 8) s.sharp.push(r.acc); else if (r.gap < 3 && Math.abs(r.wpBefore - 50) < 30) s.quiet.push(r.acc);
+        {
+          const nx = g.recs[r.i + 1], messy = isMessy(r);
+          if (nx && !nx.forced && r.loss >= 1 && r.loss < 8 && nx.gap >= 8) s.tricks++;
+          if (messy) {
+            const mx = s.mx; mx.n++; mx.acc.push(r.acc);
+            if (nx && !nx.forced) { mx.withNext++; if (nx.gap >= 8) mx.problems++; if (nx.loss >= 10) mx.cracks++; if (r.loss >= 2 && r.loss < 8 && nx.gap >= 8) mx.practical++; }
+            if (r.spent != null && med) mx.tempo.push(r.spent / med);
+          } else if (r.spent != null && med) s.calmTempo.push(r.spent / med);
+        }
         if (r.check || r.captured) s.checksCaps++;
         s.kz += Math.max(0, r.kzGain || 0); s.adv += r.advance || 0; if (r.imbalance) s.imb++;
         if (r.cls === 'Brilliant') s.sacs++;
@@ -165,8 +215,11 @@ function aggregate(games) {
     timeline.push({ t: meta.endTime, acc: ya, peer: pa, rating: meta.userRating });
   }
   timeline.sort((a, b) => a.t - b.t);
+  const seq = games.filter(g => g.recs && g.recs.length).slice().sort((a, b) => (a.meta.endTime || 0) - (b.meta.endTime || 0)).map(g => g.meta.result);
+  const after = seq.slice(1).filter((_, i) => seq[i] === 'loss'), sc = r => r === 'win' ? 1 : r === 'draw' ? 0.5 : 0;
+  const afterLoss = after.length >= 4 ? { n: after.length, score: after.reduce((t, r) => t + sc(r), 0) / after.length, overall: seq.reduce((t, r) => t + sc(r), 0) / seq.length } : null;
   const conc = ['w', 'b'].map(c => { const o = Object.values(openings).filter(x => x.color === c).sort((a, b) => b.n - a.n); const n = o.reduce((t, x) => t + x.n, 0); return n >= 5 ? (o.slice(0, 2).reduce((t, x) => t + x.n, 0)) / n : null; }).filter(x => x != null);
-  return { conc: conc.length ? mean(conc) : null, S, openings, results, timeline, examples, n: games.length, avgRating: mean(ratings), avgOpp: mean(oppRatings), minRating: Math.min(...ratings), maxRating: Math.max(...ratings) };
+  return { afterLoss, conc: conc.length ? mean(conc) : null, S, openings, results, timeline, examples, n: games.length, avgRating: mean(ratings), avgOpp: mean(oppRatings), minRating: Math.min(...ratings), maxRating: Math.max(...ratings) };
 }
 
 /* ---------- derived metrics ---------- */
@@ -189,6 +242,14 @@ function metrics(A) {
       quiet: mean(s.quiet), nQuiet: s.quiet.length, sharp: mean(s.sharp), nSharp: s.sharp.length,
       forcing: s.checksCaps / nm, kz: s.kz / nm, adv: s.adv / nm, imb: s.imb / nm, sacs: s.sacs / nm * 100,
       trap: s.trapsSet ? s.trapsWorked / s.trapsSet : null, pressure: s.pressureMade / nm,
+      messyN: s.mx.n, messyShare: s.mx.n / nm, messyAcc: s.mx.acc.length >= 8 ? mean(s.mx.acc) : null,
+      problems: s.mx.withNext >= 8 ? s.mx.problems / s.mx.withNext : null, cracks: s.mx.withNext >= 8 ? s.mx.cracks / s.mx.withNext : null,
+      practical: s.mx.n >= 8 ? s.mx.practical / s.mx.n : null, tricks: s.tricks / nm,
+      messyTempo: s.mx.tempo.length >= 8 && s.calmTempo.length >= 8 ? mean(s.mx.tempo) / Math.max(0.05, mean(s.calmTempo)) : null,
+      accSwing: s.gameAccs.length >= 4 ? std(s.gameAccs) : null,
+      attackWins: s.gl.wins >= 4 ? s.gl.attackWins / s.gl.wins : null, shortWins: s.gl.wins >= 4 ? s.gl.shortWins / s.gl.wins : null, endgameWins: s.gl.wins >= 4 ? s.gl.endgameWins / s.gl.wins : null,
+      gambits: s.games ? s.gl.gambits / s.games : null, earlyMessy: s.gl.early >= 20 ? s.gl.earlyMessy / s.gl.early : null, steer: s.gl.steerN >= 20 ? s.gl.steer / s.gl.steerN : null,
+      longCastle: s.gl.castled >= 4 ? s.gl.longCastle / s.gl.castled : null, qTradeInit: s.gl.qTrades >= 3 ? s.gl.qTradeInit / s.gl.qTrades : null, nWins: s.gl.wins,
       consistency: std(s.losses), timeUse: mean(s.spentRatio.filter(x => x != null)),
       score: s.games ? s.score / s.games : null, exp: s.games ? s.expScore / s.games : null,
       white: mean(s.color.w), black: mean(s.color.b),
@@ -241,7 +302,85 @@ function strengthsWeaknesses(M) {
 }
 
 /* ---------- style ---------- */
-function styleProfile(M, A) {
+/* ---------- the four personality axes ----------
+   Each axis is a spectrum between two poles (as in Chess.com's personality quiz). Every term is one piece of
+   evidence: an indicator from styleProfile's "ind" (you vs your peers, roughly -3..+3), a weight, and what it means
+   when your number is higher / lower than your peers'. Positive weight pushes toward the first pole.
+   Axis value = tanh(sum of weight x indicator), from -1 (second pole) to +1 (first pole).
+   Edit the weights or add terms here; any new indicator must also be added to "ind" in styleProfile.
+   The weights were calibrated on 30 masters with known rows (tools/calibrate.js): each axis keeps its terms on
+   the side given here, and terms that did not help separate the masters were set to 0. "confidence" is how often
+   the calibrated axis put a master on the right pole when that master was left out of the fit (0.5 = coin toss).
+   From games alone only attacking/positional is clearly better than chance; the other three axes lean on the
+   personality test when you have taken it (see assignLayer in app.js). */
+const AXIS_SPEC = {
+  attacking: { confidence: 0.66, poles: ['Attacking', 'Positional'], terms: [
+    ['forcing', 0, 'pct', 'forcing', 'more of your moves are checks or captures', 'fewer of your moves are checks or captures'],
+    ['kz', 0, 'num', 'kz', 'you aim more pieces at the enemy king', 'you aim fewer pieces at the enemy king'],
+    ['sacRate', 0.408, 'sac', null, 'you give up material for the initiative more often', 'you rarely give up material'],
+    ['adv', 0, 'num', 'adv', 'your pieces push further into the opponent\'s half', 'you keep your pieces further back'],
+    ['quietEdge', 0, null, null, 'you are relatively stronger in quiet, strategic positions than in sharp ones', 'you are relatively stronger in sharp positions than in quiet ones'],
+    ['attackWins', 0.268, 'pct', 'attackWins', 'more of your wins finish with an attack on the king', 'fewer of your wins finish with an attack on the king'],
+    ['shortWins', 0, 'pct', 'shortWins', 'more of your wins are over by move 30', 'your wins take longer'],
+    ['gambits', 1.015, 'pct', 'gambits', 'you play gambits (material for time in the opening) more often', 'you rarely gambit material in the opening'],
+    ['earlyMessy', 0.45, 'pct', 'earlyMessy', 'your openings get sharp sooner', 'your openings stay calmer'],
+    ['longCastle', 0, 'pct', 'longCastle', 'you castle queenside more often', 'you castle queenside less often'],
+    ['endgameWins', -0.106, 'pct', 'endgameWins', 'more of your wins come in the endgame', 'fewer of your wins come in the endgame'],
+    ['qTradeInit', 0, 'pct', 'qTradeInit', 'you are usually the one who trades queens early', 'you usually avoid early queen trades']
+  ] },
+  emotional: { confidence: 0.52, poles: ['Emotional', 'Calm'], terms: [
+    ['tilt', 0.381, null, null, 'your mistakes cluster after setbacks (a mistake, a lost game, a losing position)', 'your level holds after setbacks'],
+    ['accSwing', 0.033, 'num', 'accSwing', 'your accuracy swings more from game to game', 'your accuracy is steadier from game to game'],
+    ['consistency', -0.011, null, null, 'your play within a game is steadier', 'your play within a game is more uneven'],
+    ['imb', 0.058, 'pct', 'imb', 'you steer into unbalanced material more often', 'you keep material balanced'],
+    ['specShare', 0, 'spec', null, 'more of your sacrifices are gambles', 'your sacrifices are mostly sound'],
+    ['resultTilt', 0.166, null, null, 'your results drop in the games right after a loss', 'your results hold up after a loss']
+  ] },
+  // Intuition vs calculation: in messy positions, does the player set hard problems and take practical chances
+  // (pattern, feel, big-picture judgement), or work the lines out and find the exact moves?
+  intuitive: { confidence: 0.55, poles: ['Intuitive', 'Calculating'], terms: [
+    ['problems', 0.627, 'pct', 'problems', 'in messy positions your moves more often leave the opponent only one good reply', 'in messy positions your moves less often leave the opponent a single narrow path'],
+    ['practical', 0, 'pct', 'practical', 'you take practical chances: small objective concessions that hand the opponent a hard problem', 'you rarely trade objective accuracy for practical chances'],
+    ['messyTempo', 0, 'x', 'messyTempo', 'you slow down much more in messy positions (working lines out)', 'you play messy positions at close to your normal speed (feel and patterns)'],
+    ['specShare', 0.26, 'spec', null, 'your sacrifices are more often for initiative and activity than for a worked-out win', 'your sacrifices are more often worked out to a concrete result'],
+    ['cracks', 0.231, 'pct', 'cracks', 'opponents go wrong more often right after your moves in messy positions', 'opponents go wrong less often right after your moves in messy positions'],
+    ['fast', 0.563, 'acc', 'fast', 'your quick moves hold up better (pattern recognition)', 'your quick moves cost you more than your peers\''],
+    ['messyAcc', 0, 'acc', 'messyAcc', 'you are more precise than your peers in messy positions', 'you are less precise than your peers in messy positions'],
+    ['sharp', 0, 'acc', 'sharp', 'you find the only move more often when there is one', 'you miss only-moves more often'],
+    ['tactics', 0, 'pct', 'tactics', 'you find winning combinations more often', 'you find winning combinations less often'],
+    ['steer', 0, 'pct', 'steer', 'your moves steer the game into messy positions more often', 'your moves keep the game tidier']
+  ] },
+  studious: { confidence: 0.50, poles: ['Studious', 'Playful'], terms: [
+    ['opening', 0, 'acc', 'opening', 'your openings are more accurate than your peers\' (preparation)', 'your openings are less accurate than your peers\''],
+    ['repertoire', 0, null, null, 'you stick to a steady repertoire', 'you vary your openings a lot'],
+    ['conversion', 0, 'pct', 'conversion', 'you convert winning positions more reliably', 'you let more winning positions slip'],
+    ['tricks', -0.528, 'pct', 'tricks', 'you set more tricks: small concessions that leave the opponent one narrow path', 'you set fewer tricks'],
+    ['saves', -0.387, 'pct', 'saves', 'you swindle more results out of bad positions', 'you save fewer bad positions'],
+    ['gambits', 0, 'pct', 'gambits', 'you play gambits more often', 'you rarely gambit material']
+  ] }
+};
+function axisFmt(kind, v) { if (v == null) return null; return kind === 'pct' ? Math.round(v * 100) + '%' : kind === 'acc' ? v.toFixed(1) : kind === 'x' ? v.toFixed(2) + '×' : v.toFixed(2); }
+function computeAxes(ind, M, ctx) {
+  const out = {}, val = {}, why = {};
+  const SP = ctx && ctx.SP;
+  for (const [k, spec] of Object.entries(AXIS_SPEC)) {
+    let sum = 0; const parts = [];
+    for (const [key, w, fmt, mkey, hi, lo] of spec.terms) {
+      const z = ind[key] || 0; if (!z) continue;
+      const c = w * z; sum += c;
+      let you = null, peer = null;
+      if (mkey && M) { you = axisFmt(fmt, M.you[mkey]); peer = axisFmt(fmt, M.peers[mkey]); }
+      else if (fmt === 'sac' && SP) { you = (SP.you.perGame * 10).toFixed(1) + ' per 10 games'; peer = (SP.peers.perGame * 10).toFixed(1); }
+      else if (fmt === 'spec' && SP && SP.you.n) { you = Math.round((1 - SP.you.sound) * 100) + '% not fully sound'; peer = SP.peers.n ? Math.round((1 - SP.peers.sound) * 100) + '%' : null; }
+      parts.push({ key, c, text: z > 0 ? hi : lo, you, peer });
+    }
+    const v = Math.tanh(sum);
+    val[k] = v; out[k] = Math.round(50 + 50 * v);
+    why[k] = parts.filter(p => Math.sign(p.c) === Math.sign(v) && Math.abs(p.c) >= 0.05).sort((a, b) => Math.abs(b.c) - Math.abs(a.c)).slice(0, 3);
+  }
+  return { axes: out, axv: val, axisWhy: why };
+}
+function styleProfile(M, A, ctx) {
   const Y = M.you, P = M.peers;
   const phaseSd = o => { const v = [o.opening, o.middlegame, o.endgame].filter(x => x != null); return v.length >= 2 ? std(v) : null; };
   const z = (y, p, scale) => (y == null || p == null) ? 0 : Math.max(-3, Math.min(3, (y - p) / scale));
@@ -255,7 +394,17 @@ function styleProfile(M, A) {
     results: z(Y.score != null && Y.exp != null ? Y.score - Y.exp : null, 0, 0.08), lowTime: z(Y.lowTime, P.lowTime, 5),
     repertoire: A && A.conc != null ? Math.max(-3, Math.min(3, (A.conc - 0.55) / 0.15)) : 0,
     clockEdge: z(P.moves ? P.nLowTime / P.moves : null, Y.moves ? Y.nLowTime / Y.moves : null, 0.03),
-    balance: -z(phaseSd(Y), phaseSd(P), 2), sharpOpen: z(Y.opening != null && Y.nOpening ? Y.forcing : null, P.forcing, 0.04)
+    balance: -z(phaseSd(Y), phaseSd(P), 2), sharpOpen: z(Y.opening != null && Y.nOpening ? Y.forcing : null, P.forcing, 0.04),
+    // for the four personality axes (AXIS_SPEC)
+    opening: z(Y.opening, P.opening, 4), quietEdge: z(Y.quiet, P.quiet, 3) - z(Y.sharp, P.sharp, 4),
+    problems: z(Y.problems, P.problems, 0.05), practical: z(Y.practical, P.practical, 0.03), cracks: z(Y.cracks, P.cracks, 0.03),
+    messyTempo: z(Y.messyTempo, P.messyTempo, 0.25), messyAcc: z(Y.messyAcc, P.messyAcc, 4), tricks: z(Y.tricks, P.tricks, 0.015),
+    accSwing: z(Y.accSwing, P.accSwing, 2),
+    // game level: outcomes and opening choices
+    attackWins: z(Y.attackWins, P.attackWins, 0.12), shortWins: z(Y.shortWins, P.shortWins, 0.12), endgameWins: z(Y.endgameWins, P.endgameWins, 0.12),
+    gambits: z(Y.gambits, P.gambits, 0.08), earlyMessy: z(Y.earlyMessy, P.earlyMessy, 0.05), steer: z(Y.steer, P.steer, 0.03),
+    longCastle: z(Y.longCastle, P.longCastle, 0.12), qTradeInit: z(Y.qTradeInit, 0.5, 0.15),
+    resultTilt: A && A.afterLoss ? z(A.afterLoss.overall - A.afterLoss.score, 0, 0.12) : 0
   };
   const raw = {
     Attacking: 0.35 * ind.forcing + 0.35 * ind.kz + 0.2 * ind.sacs + 0.1 * ind.adv,
@@ -269,16 +418,21 @@ function styleProfile(M, A) {
     Logical: 0.4 * ind.consistency + 0.35 * ind.blunders + 0.25 * ind.balance
   };
   const ranked = Object.entries(raw).map(([k, v]) => ({ style: k, score: Math.round(Math.max(3, Math.min(97, 50 + 22 * v))) })).sort((a, b) => b.score - a.score);
-  // Chess.com personality axes (Magician = attacking, emotional, studious)
-  const axes = {
-    attacking: Math.round(Math.max(0, Math.min(100, 50 + 18 * (raw.Attacking + 0.5 * raw.Dynamic - raw.Positional)))),
-    emotional: Math.round(Math.max(0, Math.min(100, 50 + 18 * (raw.Dynamic + raw.Tricky - raw.Logical - 0.5 * raw.Positional)))),
-    studious: Math.round(Math.max(0, Math.min(100, 50 + 18 * (raw.Calculating + raw.Technical + raw.Logical - raw.Tricky - raw.Intuitive) / 1.5))),
-    intuitive: Math.round(Math.max(0, Math.min(100, 50 + 18 * (raw.Intuitive - raw.Calculating))))
-  };
+  // indicators that need the sacrifice profile and mistake causes (computed outside; optional)
+  const SP = ctx && ctx.SP, CA = ctx && ctx.CA;
+  if (SP && SP.you.games >= 10) {
+    ind.sacRate = Math.max(-3, Math.min(3, (SP.you.perGame - SP.peers.perGame) / Math.max(0.1, 0.5 * (SP.peers.perGame || 0.2))));
+    if (SP.you.n >= 3 && SP.peers.n >= 3) ind.specShare = Math.max(-3, Math.min(3, ((1 - SP.you.sound) - (1 - SP.peers.sound)) / 0.2));
+  }
+  if (CA && CA.all) {
+    const ca = Object.fromEntries(CA.all.map(x => [x.key, x.score]));
+    const t = Math.max(0, ca.afterOwnError || 0) + 0.8 * Math.max(0, ca.afterLoss || 0) + 0.5 * Math.max(0, ca.losing || 0) + 0.5 * Math.max(0, ca.afterOppBlunder || 0);
+    ind.tilt = Math.max(-1, Math.min(3, 2 * t - 0.5));
+  }
+  const AX = computeAxes(ind, M, ctx);
   // the thread's tenth category: no clear style yet
   const forming = ranked[0].score < 57;
-  return { ranked, primary: ranked[0], secondary: ranked[1], ind, axes, forming };
+  return { ranked, primary: ranked[0], secondary: ranked[1], ind, axes: AX.axes, axv: AX.axv, axisWhy: AX.axisWhy, forming };
 }
 
 /* ---------- puzzle focus ---------- */
@@ -476,5 +630,5 @@ function explainAttempt(fen, attempt, after, bestLine, prevMove) {
   return res;
 }
 
-Object.assign(C, { CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
+Object.assign(C, { AXIS_SPEC, isMessy, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
 })(typeof window !== 'undefined' ? window : globalThis);

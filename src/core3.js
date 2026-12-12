@@ -92,29 +92,35 @@ function planNotes(fen, uci, info) {
 
 /* ---------- personalities (Chess.com's 16) and their engine layers ---------- */
 // Axes: A attacking(+)/positional(-), E emotional(+)/calm(-), I intuitive(+)/calculating(-), S studious(+)/playful(-).
-// Positions on the axes are Chess Lens's reading of each personality's description; exemplars marked
-// "Chess.com" are the masters Chess.com itself names; the others are Chess Lens's choices.
-// gm = Chess.com's current "player like you" where it could be confirmed (gmSrc 'chesscom' = on Chess.com's page,
-// 'reported' = from players quoting their results), otherwise a Chess Lens pick ('lens'). data = whose games tune the layer.
+// The 16 personalities are the 16 combinations of four poles, as in Chess.com's quiz (chesspersonality.com).
+// Each row: the poles, Chess.com's pole scores (out of 5), its current exemplar ("player like you") with profile,
+// and the type and player that held the same row in the original 2015 quiz. Rows, not names, are what match:
+// e.g. the 2015 "Magician" (Tal) row is today's Caveman, and today's Magician row was the 2015 "Champion" (Kasparov).
+// ax = [attacking, emotional, intuitive, studious], each = (left pole - right pole) / 5 from Chess.com's scores.
+// players = whose games tune the layer: the current exemplar and the 2015 player, weighted equally.
 const PERSONALITIES = [
-  { id: 'anaconda', name: 'The Anaconda', ax: [-0.8, -0.5, -0.3, 0.4], gm: 'Magnus Carlsen', gmSrc: 'reported', data: 'Carlsen', style: 'Positional', blurb: 'Loves control. Squeezes slowly, in the middlegame or the endgame, and enjoys a win built on accuracy.' },
-  { id: 'artist', name: 'The Artist', ax: [0.3, 0.8, 0.8, -0.2], gm: 'Judit Polgar', gmSrc: 'chesscom', data: null, style: 'Intuitive', blurb: 'Plays for beauty and feel more than full calculation, and rides big emotional highs and lows.' },
-  { id: 'assassin', name: 'The Assassin', ax: [0.8, -0.6, -0.5, 0.5], gm: 'Garry Kasparov', gmSrc: 'chesscom', data: 'Kasparov', style: 'Attacking', blurb: 'Hunts the king patiently and relentlessly, and is hard to rattle with threats.' },
-  { id: 'caveman', name: 'The Caveman', ax: [1.0, 0.7, 0.6, -0.8], gm: 'Ian Nepomniachtchi', gmSrc: 'chesscom', data: null, style: 'Attacking', blurb: 'Raw attacking force on strong instinct; volatile, and setbacks can sting.' },
-  { id: 'grappler', name: 'The Grappler', ax: [-0.7, -0.1, 0.2, -0.7], gm: 'Anatoly Karpov', gmSrc: 'lens', data: 'Karpov', style: 'Positional', blurb: 'Smothers the opponent\'s ideas with positional control, with a playful streak away from the board.' },
-  { id: 'inventor', name: 'The Inventor', ax: [-0.2, -0.6, -0.8, 0.3], gm: 'Mikhail Botvinnik', gmSrc: 'lens', data: 'Botvinnik', style: 'Calculating', blurb: 'Mixes deep calculation with positional play to find original ideas, and keeps emotions in check.' },
-  { id: 'jester', name: 'The Jester', ax: [0.2, 0.2, 0.5, -1.0], gm: 'Anish Giri', gmSrc: 'chesscom', data: null, style: 'Tricky', blurb: 'Treats chess as a game: sets traps, swindles, and has fun whether winning or losing.' },
-  { id: 'machine', name: 'The Machine', ax: [-0.5, -1.0, -0.8, 0.6], gm: 'Gukesh D', gmSrc: 'reported', data: 'Fischer', dataNote: 'closest in the library', style: 'Technical', blurb: 'Relentless, patient pressure that punishes every inaccuracy, with very little emotion.' },
-  { id: 'madscientist', name: 'The Mad Scientist', ax: [0.7, 0.1, -0.3, -0.6], gm: 'Anna Cramling', gmSrc: 'chesscom', data: 'Alekhine', dataNote: 'closest in the library', style: 'Dynamic', blurb: 'Brews dangerous, creative attacks that opponents underestimate, and bounces back fast.' },
-  { id: 'magician', name: 'The Magician', ax: [0.4, 0.6, 0.2, 0.3], gm: 'Alireza Firouzja', gmSrc: 'chesscom', alsoGm: 'Mikhail Tal (the Magician in the original 2015 quiz)', data: 'Tal', dataNote: 'the original Magician; Firouzja\'s games are not in the library', style: 'Attacking', blurb: 'Conjures spectacular tactical sequences; emotions can sway the big decisions.' },
-  { id: 'mastermind', name: 'The Mastermind', ax: [0.4, 0.6, -0.9, 0.6], gm: 'Fabiano Caruana', gmSrc: 'chesscom', data: null, style: 'Calculating', blurb: 'Calculates deeply to set traps; can carry a grudge and go on tilt.' },
-  { id: 'professor', name: 'The Professor', ax: [-0.4, -0.7, 0.3, 1.0], gm: 'Viswanathan Anand', gmSrc: 'reported', data: 'Anand', style: 'Logical', blurb: 'Knows patterns and chess culture deeply, explains them well, and takes losses calmly.' },
-  { id: 'romantic', name: 'The Romantic', ax: [0.9, 0.8, 0.7, -0.3], gm: 'Paul Morphy', gmSrc: 'chesscom', data: null, style: 'Dynamic', blurb: 'Wins with unexpected ideas more than calculation; very emotional and brilliant on a good day.' },
-  { id: 'swindler', name: 'The Swindler', ax: [0.3, 0.3, 0.1, -0.7], gm: 'Emanuel Lasker', gmSrc: 'lens', data: 'Lasker', style: 'Tricky', blurb: 'Loves creating problems, and saves bad positions more often than anyone expects.' },
-  { id: 'technician', name: 'The Technician', ax: [-0.8, -0.8, -0.5, 0.8], gm: 'José Raúl Capablanca', gmSrc: 'lens', data: 'Capablanca', style: 'Technical', blurb: 'Methodical; converts advantages reliably and stays emotionally controlled.' },
-  { id: 'wildcard', name: 'The Wildcard', ax: [0.0, 0.4, 0.8, -0.6], gm: 'Hikaru Nakamura', gmSrc: 'lens', data: null, style: 'Intuitive', blurb: 'Adapts to any kind of position on instinct more than study, and plays by mood.' }
+  { id: 'anaconda', name: 'The Anaconda', poles: ['Intuitive', 'Positional', 'Calm', 'Playful'], ax: [-0.2, -0.2, 0.6, -0.6], gm: 'Magnus Carlsen', link: 'https://www.chess.com/member/magnuscarlsen', former: { type: 'Grinder', player: 'Anatoly Karpov' }, players: ['magnuscarlsen', 'Karpov'], openings: ['London System', 'Semi-Tarrasch Defense'], style: 'Positional', blurb: 'Plays for control: builds pressure slowly in the middlegame or grinds the endgame, and enjoys a clean, accurate win.' },
+  { id: 'artist', name: 'The Artist', poles: ['Intuitive', 'Positional', 'Emotional', 'Studious'], ax: [-0.6, 0.6, 0.6, 0.2], gm: 'Judit Polgar', link: 'https://www.chess.com/member/queenjudit', former: { type: 'Genius', player: 'José Raúl Capablanca' }, players: ['Polgar', 'Capablanca'], openings: ['Trompowsky Attack', 'Budapest Gambit'], style: 'Intuitive', blurb: 'Finds the moves a position needs by feel rather than calculating to the end, loves beautiful patterns, and rides emotional highs and lows.' },
+  { id: 'assassin', name: 'The Assassin', poles: ['Intuitive', 'Attacking', 'Calm', 'Studious'], ax: [0.2, -0.6, 0.6, 0.6], gm: 'Garry Kasparov', link: 'https://www.chess.com/member/garrykasparov', former: { type: 'Natural', player: 'Viswanathan Anand' }, players: ['Kasparov', 'Anand'], openings: ['Fantasy Variation', 'Sicilian Dragon'], style: 'Attacking', blurb: 'Hunts the king methodically and rarely lets go; unbothered by threats, and happy to wait for the opponent to slip.' },
+  { id: 'caveman', name: 'The Caveman', poles: ['Intuitive', 'Attacking', 'Emotional', 'Playful'], ax: [0.6, 0.2, 0.6, -0.2], gm: 'Ian Nepomniachtchi', link: 'https://www.chess.com/member/lachesisq', former: { type: 'Magician', player: 'Mikhail Tal' }, players: ['lachesisq', 'Tal'], openings: ['Scotch Game', 'French Defense'], style: 'Attacking', blurb: 'Raw attacking power on strong instinct, without everything worked out; unstoppable on a high, shaky on tilt.' },
+  { id: 'grappler', name: 'The Grappler', poles: ['Calculating', 'Positional', 'Emotional', 'Playful'], ax: [-0.2, 1.0, -0.6, -0.2], gm: 'Hikaru Nakamura', link: 'https://www.chess.com/member/hikaru', former: { type: 'Escape Artist', player: 'Viktor Korchnoi' }, players: ['hikaru', 'Korchnoi'], openings: ['Exchange Slav', 'Berlin Defense'], style: 'Positional', blurb: 'A positional fighter with showmanship: smothers the opponent\'s ideas until they give in; thrives on a streak, struggles to restart after setbacks.' },
+  { id: 'inventor', name: 'The Inventor', poles: ['Calculating', 'Positional', 'Calm', 'Playful'], ax: [-0.6, -0.2, -0.2, -0.6], gm: 'Levy Rozman (GothamChess)', link: 'https://www.chess.com/member/gothamchess', former: { type: 'Surgeon', player: 'Emanuel Lasker' }, players: ['gothamchess', 'Lasker'], openings: ['Réti Opening', 'Philidor Defense'], style: 'Calculating', blurb: 'Combines good calculation with positional play to find fresh ideas in simple-looking positions; confident and even-tempered.' },
+  { id: 'jester', name: 'The Jester', poles: ['Calculating', 'Attacking', 'Calm', 'Playful'], ax: [0.6, -0.2, -0.2, -1.0], gm: 'Anish Giri', link: 'https://www.chess.com/member/anishgiri', former: { type: 'Assassin', player: 'Bobby Fischer' }, players: ['anishgiri', 'Fischer'], openings: ['Evans Gambit', 'Stafford Gambit'], style: 'Tricky', blurb: 'Treats chess as a game, but is always thinking: sets tricks, traps and swindles, and has fun win or lose.' },
+  { id: 'machine', name: 'The Machine', poles: ['Calculating', 'Attacking', 'Calm', 'Studious'], ax: [0.6, -0.2, -0.2, 0.6], gm: 'Gukesh D', link: 'https://www.chess.com/member/gukeshdommaraju', former: { type: 'Mastermind', player: 'Alexander Alekhine' }, players: ['gukeshdommaraju', 'Alekhine'], openings: ["Queen's Gambit", 'Caro-Kann Defense'], style: 'Calculating', blurb: 'Relentless, patient pressure: attacks without hurrying, guided by calculation, and looks for the best move every time.' },
+  { id: 'madscientist', name: 'The Mad Scientist', poles: ['Calculating', 'Attacking', 'Emotional', 'Playful'], ax: [0.2, 0.6, -0.6, -1.0], gm: 'Anna Cramling', link: 'https://www.chess.com/member/annacramling', former: { type: 'Barbarian', player: 'Hikaru Nakamura' }, players: ['annacramling', 'Nakamura'], openings: ["Larsen's Opening", 'Modern Defense'], style: 'Dynamic', blurb: 'Always brewing something dangerous; sees attacking ideas others miss, and bounces back quickly from the mistakes emotion causes.' },
+  { id: 'magician', name: 'The Magician', poles: ['Calculating', 'Attacking', 'Emotional', 'Studious'], ax: [0.2, 0.6, -0.6, 0.2], gm: 'Alireza Firouzja', link: 'https://www.chess.com/member/firouzja2003', former: { type: 'Champion', player: 'Garry Kasparov' }, players: ['firouzja2003', 'Kasparov'], openings: ['Italian Game', "King's Indian Defense"], style: 'Calculating', blurb: 'Sets the board on fire with calculated tactics and combinations; knowledgeable, but emotions can steer the critical moments.' },
+  { id: 'mastermind', name: 'The Mastermind', poles: ['Calculating', 'Positional', 'Emotional', 'Studious'], ax: [-0.6, 0.2, -0.2, 0.2], gm: 'Fabiano Caruana', link: 'https://www.chess.com/member/fabianocaruana', former: { type: 'Mad Scientist', player: 'Wilhelm Steinitz' }, players: ['fabianocaruana', 'Steinitz'], openings: ['English Attack', 'Benoni Defense'], style: 'Calculating', blurb: 'Digs deep into every position to set snares a step ahead; methodical, yet can hold a grudge or tilt when fixated on winning.' },
+  { id: 'professor', name: 'The Professor', poles: ['Intuitive', 'Positional', 'Calm', 'Studious'], ax: [-0.2, -0.6, 0.6, 0.6], gm: 'Viswanathan Anand', link: 'https://www.chess.com/member/anand', former: { type: 'Technician', player: 'Vladimir Kramnik' }, players: ['Anand', 'Kramnik'], openings: ['Ruy Lopez', 'Sicilian Najdorf'], style: 'Logical', blurb: 'Plays from deep chess culture, patterns and understanding; rarely emotional, and treats every loss as a lesson.' },
+  { id: 'romantic', name: 'The Romantic', poles: ['Intuitive', 'Attacking', 'Emotional', 'Studious'], ax: [0.6, 0.6, 0.2, 1.0], gm: 'Paul Morphy', link: 'https://www.chess.com/players/paul-morphy', former: { type: 'Romantic', player: 'Vasyl Ivanchuk' }, players: ['Morphy', 'Ivanchuk'], openings: ["King's Gambit", 'Scandinavian Defense'], style: 'Dynamic', blurb: 'Wins with unexpected ideas more than by out-calculating; moody, so losses hurt, but brilliant when it is flowing.' },
+  { id: 'swindler', name: 'The Swindler', poles: ['Intuitive', 'Attacking', 'Calm', 'Playful'], ax: [0.2, -0.2, 0.6, -0.6], gm: 'The Botez Sisters', link: 'https://www.chess.com/member/botezsisters', former: { type: 'Prodigy', player: 'Magnus Carlsen' }, players: ['alexandrabotez', 'Carlsen'], openings: ["King's Indian Attack", 'Benko Gambit'], style: 'Practical', blurb: 'Knows chess is a game of problems and keeps handing the opponent hard ones; loves turning a lost position into a draw or a win.' },
+  { id: 'technician', name: 'The Technician', poles: ['Calculating', 'Positional', 'Calm', 'Studious'], ax: [-0.2, -0.6, -0.6, 0.2], gm: 'Ding Liren', link: 'https://www.chess.com/member/chefshouse', former: { type: 'Professional', player: 'Mikhail Botvinnik' }, players: ['chefshouse', 'Botvinnik'], openings: ['Four Knights Game', 'Slav Defense'], style: 'Technical', blurb: 'Gets the most from every position and rarely lets a win slip, through calculation and theory; very much in control of emotions.' },
+  { id: 'wildcard', name: 'The Wildcard', poles: ['Intuitive', 'Positional', 'Emotional', 'Playful'], ax: [-0.6, 0.2, 0.2, -0.6], gm: 'Eric Hansen', link: 'https://www.chess.com/member/hansen', former: { type: 'Anaconda', player: 'Aron Nimzowitsch' }, players: ['hansen', 'Nimzowitsch'], openings: ['Nakhmanson Gambit', 'Albin Countergambit'], style: 'Intuitive', blurb: 'Can play any style depending on mood; studies little but senses the right move, and lets emotion swing between sacrificial and greedy.' }
 ];
-const GM_SRC_LABEL = { chesscom: 'Chess.com\'s "player like you"', reported: 'Chess.com\'s "player like you", as players report it', lens: 'Chess Lens\'s pick (Chess.com\'s match not confirmed)' };
+// Chess.com's data gives the Machine a 4-1 playful score although its row is studious; Chess Lens uses the row (studious).
+// Display names for the players whose games tune each layer (Chess.com usernames are online games; others are classical games).
+const PLAYER_NAMES = { magnuscarlsen: 'Magnus Carlsen', lachesisq: 'Ian Nepomniachtchi', hikaru: 'Hikaru Nakamura', gothamchess: 'Levy Rozman', anishgiri: 'Anish Giri', gukeshdommaraju: 'Gukesh D', annacramling: 'Anna Cramling', firouzja2003: 'Alireza Firouzja', fabianocaruana: 'Fabiano Caruana', alexandrabotez: 'Alexandra Botez', chefshouse: 'Ding Liren', hansen: 'Eric Hansen', Karpov: 'Anatoly Karpov', Polgar: 'Judit Polgar', Capablanca: 'José Raúl Capablanca', Kasparov: 'Garry Kasparov', Anand: 'Viswanathan Anand', Tal: 'Mikhail Tal', Korchnoi: 'Viktor Korchnoi', Lasker: 'Emanuel Lasker', Fischer: 'Bobby Fischer', Alekhine: 'Alexander Alekhine', Nakamura: 'Hikaru Nakamura', Steinitz: 'Wilhelm Steinitz', Kramnik: 'Vladimir Kramnik', Morphy: 'Paul Morphy', Ivanchuk: 'Vasyl Ivanchuk', Carlsen: 'Magnus Carlsen', Botvinnik: 'Mikhail Botvinnik', Nimzowitsch: 'Aron Nimzowitsch' };
+const isOnline = key => /^[a-z0-9]+$/.test(key);
+const playerName = key => PLAYER_NAMES[key] || key;
 function priorWeights(ax) {
   const [A, E, I, S] = ax;
   return { attack: 0.5 + 0.6 * A, initiative: 0.5 + 0.5 * A + 0.2 * E - 0.2 * I * 0, risk: 0.2 + 0.5 * E + 0.3 * A - 0.3 * S, prophylaxis: 0.4 - 0.5 * A + 0.3 * S, structure: 0.3 + 0.4 * S - 0.2 * A, space: 0.3 + 0.2 * A, activity: 0.4 + 0.2 * S + 0.2 * I, simplify: 0.1 - 0.4 * E - 0.3 * A, safety: 0.3 - 0.5 * E + 0.2 * S, tension: 0.2 + 0.4 * E - 0.3 * S };
@@ -131,16 +137,28 @@ function blend(prior, fit) {
   const p = normTo(prior, 1.6), a = AVG ? normTo(AVG, 1.6) : null;
   return Object.fromEntries(DIMS.map(d => [d, 0.6 * p[d] + (a ? 0.25 * a[d] : 0) + (fit && AVG ? 0.6 * (fit.w[d] - AVG[d]) : 0)]));
 }
-const FIROUZJA = { attack: 1.3, initiative: 1.3, risk: 0.7, prophylaxis: 0.1, structure: 0.1, space: 0.5, activity: 0.5, simplify: -0.4, safety: 0.1, tension: 0.6 };
+// Match a profile to a row: your side of each axis picks the row (as in Chess.com's quiz). ax = [attacking, emotional,
+// intuitive, studious], each -1..1. score = how strongly you sit on that row's side of each axis (max 4);
+// sim (50-100%) says how clear-cut the match is; the next rows are the ones that flip your least certain axis.
+function rankRows(ax) {
+  return PERSONALITIES.map(p => {
+    const score = p.ax.reduce((s, x, i) => s + Math.sign(x) * (ax[i] || 0), 0);
+    return { p, score, sim: Math.round(50 + 50 * score / 4) };
+  }).sort((a, b) => b.score - a.score);
+}
+// Every layer has the same structure: its weights, plus a sharp-position and a quiet-position variant,
+// each fitted on its two players' own choices (layers.json "fitted", keyed by layer id).
 function layerFor(id) {
-  const p = PERSONALITIES.find(x => x.id === id) || PERSONALITIES.find(x => x.id === 'magician');
-  const prior = priorWeights(p.ax);
-  const fit = p.data && FITTED[p.data];
-  const w = blend(prior, fit);
-  const layer = { id: p.id, name: p.name, gm: p.gm, personality: p, w, tol: priorTol(p.ax), fit: fit ? { from: p.data, note: p.dataNote || '', n: fit.n, styleHit: fit.styleHit, chance: fit.chance } : null, modes: null };
-  if (p.id === 'magician') {
-    const kar = blend(priorWeights([-0.8, -0.5, -0.3, 0.4]), FITTED.Karpov);
-    layer.modes = { sharp: { label: 'Firouzja mode', w: normTo(FIROUZJA, 1.6), tol: 3.5 }, quiet: { label: 'Karpov squeeze', w: kar, tol: 2.0 } };
+  const p = PERSONALITIES.find(x => x.id === id) || PERSONALITIES[0];
+  const prior = priorWeights(p.ax), tol = priorTol(p.ax);
+  const fit = FITTED[p.id];
+  const layer = { id: p.id, name: p.name, gm: p.gm, personality: p, w: blend(prior, fit), tol, modes: null,
+    fit: fit ? { from: p.players.map(playerName).join(' and '), players: p.players.map(k => ({ key: k, name: playerName(k), online: isOnline(k), n: fit.players && fit.players[k] ? fit.players[k].n : 0 })), n: fit.n, styleHit: fit.styleHit, chance: fit.chance } : null };
+  // sharp / quiet variants where the two players gave enough positions of that kind (80+)
+  if (fit && (fit.sharp || fit.quiet)) {
+    layer.modes = {};
+    if (fit.sharp) layer.modes.sharp = { label: 'sharp positions', w: blend(prior, fit.sharp), tol: Math.min(4.5, tol + 1) };
+    if (fit.quiet) layer.modes.quiet = { label: 'quiet positions', w: blend(prior, fit.quiet), tol: Math.max(1.2, tol - 0.5) };
   }
   return layer;
 }
@@ -155,8 +173,7 @@ function layerPick(fen, lines, layerId) {
   const best = lines[0], wBest = lineWP(best);
   let w = layer.w, tol = layer.tol, modeLabel = layer.name;
   const char = C.positionCharacter(fen, lines);
-  if (layer.modes && char === 'firouzja') { w = layer.modes.sharp.w; tol = layer.modes.sharp.tol; modeLabel = layer.modes.sharp.label; }
-  else if (layer.modes && char === 'karpov') { w = layer.modes.quiet.w; tol = layer.modes.quiet.tol; modeLabel = layer.modes.quiet.label; }
+  if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; modeLabel = layer.name + ', ' + layer.modes[char].label; }
   if (best.mate != null && best.mate > 0) return { uci: best.pv[0], layer, mode: modeLabel, objective: true, reason: 'A forced mate: no style overrides that.', why: [] };
   const F0 = features(fen);
   const cands = lines.filter(l => l.pv && l.pv[0] && wBest - lineWP(l) <= tol && !(wBest >= 50 && lineWP(l) < 50));
@@ -197,10 +214,11 @@ function scoreTest(answers) {
   const clamp = x => Math.max(-1, Math.min(1, x));
   const A = clamp(0.9 * (v.attack + v.initiative + 0.5 * v.risk - v.prophylaxis - 0.5 * v.structure - 0.5 * v.safety) / 2);
   const E = clamp(0.9 * (v.risk + 0.5 * v.initiative + 0.5 * v.tension - v.safety - v.simplify - 0.3 * v.structure) / 2);
-  const I = clamp(0.5 * Math.log(35 / Math.max(3, medT)) + 0.4 * (v.activity + 0.5 * v.space - 0.5 * v.initiative));
+  // intuitive: quick decisions, and choosing the move that keeps tension and hands the opponent problems over the safe one
+  const I = clamp(0.45 * Math.log(35 / Math.max(3, medT)) + 0.4 * (v.tension + v.initiative + 0.5 * v.risk - v.safety - v.simplify) / 2);
   const S = clamp(0.8 * (v.structure + 0.5 * v.prophylaxis + 0.5 * v.safety - v.tension - 0.6 * v.risk) / 2 + 0.3 * (nearBest / n - 0.75));
   const me = [A, E, I, S];
-  const ranked = PERSONALITIES.map(p => { const d = Math.sqrt(p.ax.reduce((s, x, i) => s + (x - me[i]) ** 2 * (i === 2 ? 0.7 : 1), 0)); return { p, d, sim: Math.round(100 * Math.max(0, 1 - d / 3.2)) }; }).sort((a, b) => a.d - b.d);
+  const ranked = rankRows(me);
   const styles = {
     Attacking: (v.attack + v.initiative) / 2, Positional: (v.prophylaxis + v.structure - 0.5 * v.attack) / 2, Technical: (v.simplify + v.safety) / 2, Calculating: (v.initiative + Math.log(Math.max(3, medT) / 35)) / 2,
     Tricky: (v.tension + 0.5 * v.risk) / 1.5, Dynamic: (v.risk + v.activity + 0.5 * v.initiative) / 2.5, Practical: (v.safety + 0.5 * v.simplify + 0.5 * Math.log(35 / Math.max(3, medT))) / 2,
@@ -368,5 +386,5 @@ function errorMechanics(fenBefore, uci, e1) {
   return out;
 }
 
-Object.assign(C, { sacRef, sacrificeProfile, summariseSacs, GM_SRC_LABEL, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, scoreTest, valueSentence, mistakeCauses, errorMechanics });
+Object.assign(C, { sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, scoreTest, valueSentence, mistakeCauses, errorMechanics });
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -62,54 +62,22 @@ function activeLayer() { const st = layerState(); return st ? st.id : null; }
 function currentLayer() { const id = activeLayer(); return id ? C.layerFor(id) : null; }
 const AXKEYS = ['attacking', 'emotional', 'intuitive', 'studious'];
 const clamp1 = x => Math.max(-1, Math.min(1, x));
-function gameAxes(R) {
-  const a = Object.fromEntries(AXKEYS.map(k => [k, ((R.ST.axes[k] == null ? 50 : R.ST.axes[k]) - 50) / 50]));
-  const ca = R.CA ? Object.fromEntries(R.CA.all.map(x => [x.key, x.score])) : {};
-  const tilt = Math.max(0, ca.afterOwnError || 0) + 0.8 * Math.max(0, ca.afterLoss || 0) + 0.5 * Math.max(0, ca.losing || 0) + 0.5 * Math.max(0, ca.afterOppBlunder || 0);
-  a.emotional = clamp1(a.emotional + 0.25 * Math.min(2, tilt) - (tilt === 0 ? 0.1 : 0));
-  const Y = R.M.you, P = R.M.peers;
-  const prep = Y.opening != null && P.opening != null ? Math.max(-2, Math.min(2, (Y.opening - P.opening) / 4)) : 0;
-  a.studious = clamp1(a.studious + 0.15 * prep + 0.075 * (R.ST.ind.repertoire || 0));
-  // sacrifices: how willing (vs peers) and how speculative
-  const SP = R.SP;
-  if (SP && SP.you.games >= 10) {
-    const will = Math.max(-2, Math.min(2, ((SP.you.perGame || 0) - (SP.peers.perGame || 0)) / Math.max(0.05, (SP.peers.perGame || 0.1) * 0.6)));
-    const spec = SP.you.n >= 3 ? (SP.you.speculative + SP.you.unsound) - 0.4 : 0;
-    a.attacking = clamp1(a.attacking + 0.12 * will);
-    a.emotional = clamp1(a.emotional + 0.08 * will + 0.3 * spec);
-    a.studious = clamp1(a.studious - 0.25 * spec);
-  }
-  return a;
-}
+// Your four axes from your games (-1..1), as computed in core2.js (AXIS_SPEC / styleProfile).
+function gameAxes(R) { return Object.fromEntries(AXKEYS.map(k => [k, R.ST.axv ? R.ST.axv[k] : ((R.ST.axes[k] == null ? 50 : R.ST.axes[k]) - 50) / 50])); }
+const POLES = { attacking: ['Attacking', 'Positional'], emotional: ['Emotional', 'Calm'], intuitive: ['Intuitive', 'Calculating'], studious: ['Studious', 'Playful'] };
 function whyLayer(p, ax, R, g, test) {
-  // Each sentence names the evidence that actually moved that axis, so the reasons never contradict the numbers.
+  // One line per axis: which pole you are on, and the evidence that put you there (from AXIS_SPEC in core2.js).
   const out = [];
-  const M = R && R.M, SP = R && R.SP, T = test && test.axes;
-  const say = { attacking: ['lean attacking', 'lean positional'], emotional: ['lean emotional', 'lean calm'], intuitive: ['lean intuitive', 'lean calculating'], studious: ['lean studious', 'lean playful'] };
+  const T = test && test.axes;
   for (const k of AXKEYS) {
-    const dir = ax[k] > 0.15 ? 0 : ax[k] < -0.15 ? 1 : -1;
-    if (dir < 0) continue;
-    const sign = dir === 0 ? 1 : -1;
-    const gHit = g && g[k] * sign > 0.1, tHit = T && T[k] * sign > 0.1;
-    const ev = [];
-    if (gHit) {
-      if (k === 'attacking') {
-        if (M && (M.you.forcing - M.peers.forcing) * sign > 0.01) ev.push(Math.round(M.you.forcing * 100) + '% of your moves are checks or captures (peers ' + Math.round(M.peers.forcing * 100) + '%)');
-        if (SP && SP.you.games >= 10 && (SP.you.perGame - SP.peers.perGame) * sign > 0.02) ev.push('you sacrifice ' + (dir === 0 ? 'more' : 'less') + ' often than your peers (' + (SP.you.perGame * 10).toFixed(1) + ' vs ' + (SP.peers.perGame * 10).toFixed(1) + ' per 10 games)');
-        if (!ev.length) ev.push(dir === 0 ? 'you score better in sharp positions than in quiet ones' : 'more of your strength shows in quiet positions');
-      } else if (k === 'emotional') ev.push(dir === 0 ? 'your mistakes cluster after setbacks, and you like unbalanced positions' : 'your level holds after mistakes and losses');
-      else if (k === 'intuitive') ev.push(dir === 0 ? 'you decide quickly and your fast moves hold up' : 'your best moves come when you take time to calculate');
-      else ev.push(dir === 0 ? 'you play solid, prepared openings from a steady repertoire' : 'you go for practical chances over principle');
-    }
-    const src = gHit && tHit ? 'Your games and your personality test both ' : gHit ? 'Your games ' : tHit ? 'Your personality test choices ' : 'Overall you ';
-    out.push(src + say[k][dir] + (ev.length ? ': ' + ev.join('; ') : '') + '.');
+    const v = ax[k] || 0, pole = POLES[k][v >= 0 ? 0 : 1], strength = Math.abs(v) < 0.15 ? 'Slightly ' : Math.abs(v) < 0.45 ? '' : 'Clearly ';
+    const ev = g && R && R.ST.axisWhy ? (R.ST.axisWhy[k] || []).map(e => e.text + (e.you != null ? ' (you ' + e.you + (e.peer != null ? ', peers ' + e.peer : '') + ')' : '')) : [];
+    const tNote = T && Math.sign(T[k]) === Math.sign(v) && Math.abs(T[k]) > 0.1 ? 'your personality-test choices agree' : T && Math.abs(T[k]) > 0.1 ? 'your personality-test choices lean the other way' : '';
+    const weak = g && !T && ((C.AXIS_SPEC[k] && C.AXIS_SPEC[k].confidence) || 0.5) < 0.6;
+    const parts = ev.slice(0, 2).concat(tNote ? [tNote] : []).concat(weak ? ['tentative: games alone read this axis poorly, and the personality test settles it'] : []);
+    out.push(strength + pole.toLowerCase() + (parts.length ? ': ' + parts.join('; ') : '') + '.');
   }
-  if (SP && SP.you.games >= 10 && SP.you.n >= 3) {
-    const y = SP.you;
-    out.push('Of your ' + y.n + ' sacrifices, ' + Math.round((y.speculative + y.unsound) * 100) + '% are speculative or unsound by the engine, and opponents went wrong soon after ' + Math.round(y.crack * 100) + '% of them. See Your sacrifices in the report.');
-  }
-  if (!out.length) out.push('Your profile is balanced, so the closest personality wins by a small margin.');
-  return out;
+  return out.map(x => x.charAt(0).toUpperCase() + x.slice(1));
 }
 function assignLayer(R) {
   const prev = layerState();
@@ -117,10 +85,12 @@ function assignLayer(R) {
   const g = R ? gameAxes(R) : null; const test = LS.get('testResult', null);
   if (!g && !test) return prev;
   const ax = {};
-  for (const k of AXKEYS) ax[k] = g && test ? 0.6 * g[k] + 0.4 * test.axes[k] : g ? g[k] : test.axes[k];
+  // games count for more on axes the games measure well (AXIS_SPEC confidence, calibrated on masters); the test carries the rest
+  const wG = k => { const c = (C.AXIS_SPEC[k] && C.AXIS_SPEC[k].confidence) || 0.5; return Math.max(0.2, Math.min(0.8, 0.2 + 4 * (c - 0.5))); };
+  for (const k of AXKEYS) ax[k] = g && test ? wG(k) * g[k] + (1 - wG(k)) * test.axes[k] : g ? g[k] : test.axes[k];
   const ranked = nearestPersonality(ax);
   const top = ranked[0];
-  const st = { id: top.p.id, mode: 'auto', from: g && test ? 'games+test' : g ? 'games' : 'test', sim: Math.round(100 * Math.max(0, 1 - top.d / 3.2)), next: ranked.slice(1, 3).map(x => x.p.name), n: R ? R.A.n : 0, ax, why: whyLayer(top.p, ax, R, g, test), at: Date.now(), seen: !!(prev && prev.id === top.p.id && prev.seen) };
+  const st = { id: top.p.id, mode: 'auto', from: g && test ? 'games+test' : g ? 'games' : 'test', sim: top.sim, next: ranked.slice(1, 3).map(x => x.p.name), n: R ? R.A.n : 0, ax, why: whyLayer(top.p, ax, R, g, test), at: Date.now(), seen: !!(prev && prev.id === top.p.id && prev.seen) };
   LS.set('layerState', st); LESSONS = null; Engine.refreshLabel();
   return st;
 }
@@ -524,9 +494,10 @@ function buildReport() {
   const list = gamesFor(s.user);
   if (!list.length) return null;
   const A = C.aggregate(list.map(r => ({ meta: r.meta, recs: r.recs })));
-  const M = C.metrics(A); const SW = C.strengthsWeaknesses(M); const ST = C.styleProfile(M, A); const PF = C.puzzleFocus(M);
+  const M = C.metrics(A); const SW = C.strengthsWeaknesses(M); const PF = C.puzzleFocus(M);
   const CA = C.mistakeCauses(list.map(r => ({ meta: r.meta, recs: r.recs })));
   const SP = C.sacrificeProfile(list.map(r => ({ meta: r.meta, recs: r.recs, evals: r.evals })));
+  const ST = C.styleProfile(M, A, { CA, SP });
   REPORT = { A, M, SW, ST, PF, CA, SP, list, user: s.user, floor: s.floor, classes: s.classes };
   REPORT_DIRTY = false; LESSONS = null;
   REPORT.layer = assignLayer(REPORT);
@@ -649,10 +620,40 @@ function axisHTML(vals, target, onDark) {
   return AXES.map(([k, l, r]) => '<div class="axis' + (onDark ? '' : ' light') + '"><div class="ends"><span>' + l + '</span><span>' + r + '</span></div><div class="tr">' + (target ? '<i class="mg" style="left:' + ((target[k] + 1) * 50).toFixed(1) + '%"></i>' : '') + (vals ? '<i class="me" style="left:' + ((vals[k] + 1) * 50).toFixed(1) + '%"></i>' : '') + '</div></div>').join('');
 }
 function axObj(ax) { return { attacking: ax[0], emotional: ax[1], intuitive: ax[2], studious: ax[3] }; }
-function nearestPersonality(v) {
-  const me = [v.attacking, v.emotional, v.intuitive, v.studious];
-  return C.PERSONALITIES.map(p => ({ p, d: Math.sqrt(p.ax.reduce((s, x, i) => s + (x - me[i]) ** 2, 0)) })).sort((a, b) => a.d - b.d);
+// How strictly a lesson position is judged depends on your coach's grading mode (src/coaches.js):
+// mirror = forgiving where you are weak, strict (the coach's own move) where you are strong; growth = forgiving
+// unless this is already one of your strengths; exact = only the best move. Other modes use the default tolerance for now.
+function groundFor(it) {
+  const L = currentLayer(), coach = L && C.COACHES && C.COACHES[L.id], mode = coach && coach.grading ? coach.grading.mode : 'mirror';
+  if (mode === 'exact') return { mode: 'exact', skill: null };
+  if (mode !== 'mirror' && mode !== 'growth') return null;
+  const R = ensureReport(); if (!R || !R.SW) return null;
+  const keys = new Set((it.themes || []).map(t => 'theme_' + t));
+  if (it.phase) keys.add(it.phase);
+  if (it.kind === 'defense') keys.add('defense');
+  if (it.kind === 'tactic') keys.add('tactics');
+  if (it.kind === 'technique') { keys.add('endgame'); keys.add('conversion'); }
+  if (it.kind === 'squeeze' || it.kind === 'style') keys.add('quiet');
+  const hits = R.SW.all.filter(x => keys.has(x.key) && x.n >= 3);
+  if (!hits.length) return null;
+  const m = hits.reduce((a, x) => a + x.score, 0) / hits.length;
+  const skill = hits.slice().sort((a, b) => Math.abs(b.score) - Math.abs(a.score))[0];
+  if (mode === 'growth') return m < 0.25 ? { mode: 'weak', skill } : null;
+  return m <= -0.25 ? { mode: 'weak', skill } : m >= 0.25 ? { mode: 'strong', skill } : null;
 }
+function coachHTML(id) {
+  const c = C.COACHES && C.COACHES[id]; if (!c) return '';
+  return '<div class="card" style="margin:12px 0;max-width:62ch"><div class="note">Your coach</div><h3 style="margin:.1em 0">' + esc(c.name + ', ' + c.title) + '</h3><p style="font-size:14px">' + esc(c.temper) + '</p><p class="note">' + esc(c.born) + ' An original character: not, and not speaking for, either player.</p><details><summary>How ' + esc(c.name) + ' coaches</summary><p style="font-size:14px">' + esc(c.method) + '</p><ul style="font-size:14px">' + c.pushes.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><p class="note">After a loss: ' + esc(c.afterLoss) + ' Hates: ' + esc(c.hates) + '</p></details></div>';
+}
+function coachName() { const L = currentLayer(); const c = L && C.COACHES && C.COACHES[L.id]; return c ? c.name : L ? L.name.replace('The ', 'the ') : 'your coach'; }
+function rowPlayersHTML(p) {
+  return 'Chess.com exemplar: <a href="' + esc(p.link) + '" target="_blank" rel="noopener">' + esc(p.gm) + '</a> · In the 2015 quiz this row was the ' + esc(p.former.type) + ': ' + esc(p.former.player) + ' · Openings Chess.com suggests: ' + esc(p.openings.join(', '));
+}
+function fitNote(L) {
+  const f = L.fit;
+  return 'Tuned equally on ' + f.players.map(x => esc(x.name) + ' (' + x.n + ' decisions from ' + (x.online ? 'Chess.com blitz and rapid games' : 'classical games') + ')').join(' and ') + ', in positions where several moves were near-equal. On style alone it picks the move they chose ' + Math.round(f.styleHit * 100) + '% of the time (chance: ' + Math.round(f.chance * 100) + '%).' + (L.modes ? ' It also has separate weights for ' + Object.values(L.modes).map(m => m.label).join(' and ') + ', fitted on the same two players.' : '');
+}
+function nearestPersonality(v) { return C.rankRows([v.attacking, v.emotional, v.intuitive, v.studious]); }
 function planHTML(pn) {
   const li = (t, a) => a.length ? '<li><b>' + t + ':</b> ' + esc(a.join('; ')) + '</li>' : '';
   const body = li('Allows', pn.allows) + li('Prevents', pn.prevents) + li('Concedes', pn.concedes);
@@ -666,15 +667,15 @@ function renderStyle() {
   let h = '';
   // 1. the assigned layer, and why
   if (L) {
-    h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">' + (st.mode === 'manual' ? 'Your engine layer (chosen manually)' : 'Your engine layer, assigned from ' + (st.from === 'games+test' ? 'your ' + st.n + ' games and your personality test' : st.from === 'test' ? 'your personality test' : 'your ' + st.n + ' analysed games')) + '</div><h1 style="margin:.1em 0">' + esc(L.name) + '</h1><p style="opacity:.95;max-width:60ch">' + esc(L.personality.blurb) + ' Exemplar: <b>' + esc(L.gm) + '</b> (' + esc(C.GM_SRC_LABEL[L.personality.gmSrc]) + ')' + (L.personality.alsoGm ? '; also ' + esc(L.personality.alsoGm) : '') + '.' + (L.modes ? ' In sharp positions it switches to <b>Firouzja mode</b>; in quiet positions with an edge, to a <b>Karpov squeeze</b>.' : '') + '</p>' +
-      (st.mode !== 'manual' ? '<h3 style="color:var(--fieldInk);margin-top:14px">Why this layer</h3><ul style="margin-top:4px">' + st.why.map(x => '<li>' + esc(x) + '</li>').join('') + '<li>That profile is closest to ' + esc(L.name) + ' (' + st.sim + '% match); next closest: ' + esc(st.next.join(', ')) + '.</li></ul>' : '') +
+    h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">' + (st.mode === 'manual' ? 'Your engine layer (chosen manually)' : 'Your engine layer, assigned from ' + (st.from === 'games+test' ? 'your ' + st.n + ' games and your personality test' : st.from === 'test' ? 'your personality test' : 'your ' + st.n + ' analysed games')) + '</div><h1 style="margin:.1em 0">' + esc(L.name) + '</h1><p style="opacity:.95;max-width:60ch"><b>' + esc(L.personality.poles.join(' · ')) + '</b>. ' + esc(L.personality.blurb) + '</p><p style="opacity:.95;max-width:60ch;font-size:14px">' + rowPlayersHTML(L.personality) + '</p>' + coachHTML(L.id) +
+      (st.mode !== 'manual' ? '<h3 style="color:var(--fieldInk);margin-top:14px">Why this layer</h3><ul style="margin-top:4px">' + st.why.map(x => '<li>' + esc(x) + '</li>').join('') + '<li>Those four poles make the ' + esc(L.name.replace('The ', '')) + ' row (' + st.sim + '% clear-cut; 50% would be a coin toss on every axis). Next closest: ' + esc(st.next.join(', ')) + '.</li></ul>' : '') +
       (() => { const gaps = layerGaps(L, R); return gaps.length ? '<h3 style="color:var(--fieldInk);margin-top:14px">Where you don\'t match it yet</h3><p style="opacity:.92;font-size:14px;margin-top:2px">The layer is matched to how you <i>choose</i> to play. These are the skills that style relies on where you currently trail your peers, so they are the gap between you and ' + esc(L.gm) + '\'s kind of chess:</p><ul style="margin-top:4px">' + gaps.map(x => '<li><b>' + esc(x.label) + '</b>: you ' + esc(fmtSkill(x, x.you)) + ', peers ' + esc(fmtSkill(x, x.peer)) + ' (' + x.n + ' samples)</li>').join('') + '</ul>' : ''; })() +
       '<p class="note" style="color:var(--fieldInk);opacity:.85">What it does: your games are always graded by plain Stockfish. The layer only adds a second opinion: when several moves are nearly equal, it shows which one ' + esc(L.gm) + '\'s kind of player would choose, in lessons and game review, so you can grow towards that style.</p>' +
-      (L.fit ? '<p class="note" style="color:var(--fieldInk);opacity:.85">Tuned on ' + L.fit.n + ' real decisions by ' + esc(L.fit.from) + (L.fit.note ? ' (' + esc(L.fit.note) + ')' : '') + ' where several moves were near-equal; on style alone it predicts which one ' + esc(L.fit.from) + ' chose ' + Math.round(L.fit.styleHit * 100) + '% of the time (chance: ' + Math.round(L.fit.chance * 100) + '%).</p>' : '<p class="note" style="color:var(--fieldInk);opacity:.85">Hand-tuned from the personality\'s description (no game collection for ' + esc(L.gm) + ' in the library).</p>') + '</div>' +
+      (L.fit ? '<p class="note" style="color:var(--fieldInk);opacity:.85">' + fitNote(L) + '</p>' : '<p class="note" style="color:var(--fieldInk);opacity:.85">Tuned from the row\'s poles only (no game data loaded).</p>') + '</div>' +
       '<div><h3 style="color:var(--fieldInk)">Your profile</h3><p style="opacity:.9;font-size:14px">Orange: you' + (st.from === 'games+test' ? ' (games and test combined)' : '') + '. White mark: ' + esc(L.name) + '.</p>' +
       AXES.map(([k, l, r], i) => '<div class="axis"><div class="ends"><span>' + l + '</span><span>' + r + '</span></div><div class="tr"><i class="mg" style="left:' + ((L.personality.ax[i] + 1) * 50).toFixed(1) + '%"></i>' + (st.ax ? '<i class="me" style="left:' + ((st.ax[k] + 1) * 50).toFixed(1) + '%"></i>' : '') + '</div></div>').join('') + '</div></div></div>';
   } else {
-    h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">Engine layer</div><h1 style="margin:.1em 0">Assigned after your first analysis</h1><p style="opacity:.95;max-width:60ch">Your games are graded by plain Stockfish. Once they are analysed, Chess Lens reads your style and assigns you one of 16 layers (one per Chess.com personality, each modelled on a master). It then shows you which master\'s kind of move you would grow towards in lessons and game review. The personality test below refines it.</p><a href="#analyse" class="laycard" style="max-width:420px"><b>Analyse your games</b><span>The layer appears here when it is done →</span></a></div></div></div>';
+    h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">Engine layer</div><h1 style="margin:.1em 0">Assigned after your first analysis</h1><p style="opacity:.95;max-width:60ch">Your games are graded by plain Stockfish. Once they are analysed, Chess Lens reads your style on four axes and assigns you one of 16 layers (one per Chess.com personality row, each tuned on two players\' games). It then shows you which master\'s kind of move you would grow towards in lessons and game review. The personality test below refines it.</p><a href="#analyse" class="laycard" style="max-width:420px"><b>Analyse your games</b><span>The layer appears here when it is done →</span></a></div></div></div>';
   }
   // 2. personality test
   h += '<div class="sec"><div class="wrap"><h2>Chess personality test</h2><p class="lead">Not a skill test. You get positions from grandmaster games where several moves are about equally good, and you pick the one you would play. Each choice is broken down into what it aims for, what it allows and prevents, and what it says you value. The result refines your layer.</p>';
@@ -692,10 +693,10 @@ function renderStyle() {
   // nine styles, as defined in the styles thread
   h += '<div class="sec"><div class="wrap"><h2>The nine styles</h2><p class="lead">Definitions follow the Chess.com forum thread "Chess styles in depth", in Chess Lens\'s words.</p>' + Object.entries(C.STYLES).map(([k, v]) => '<div class="sty"><h3>' + esc(k) + '</h3><p>' + esc(v.plays) + '</p><p class="note">Thread examples: ' + esc(v.thread.join(', ')) + ' · Famous examples: ' + esc(v.who.join(', ')) + '</p><details><summary>How to improve</summary><ul>' + v.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></details></div>').join('') + '</div></div>';
   // 4. the 16 layers (information), with a tucked-away override
-  h += '<div class="sec"><div class="wrap"><h2>All 16 layers</h2><p class="lead">One per Chess.com personality, each modelled on a master. Chess Lens assigns the one that fits you; this list is for reference.</p><div class="layers">' +
-    C.PERSONALITIES.map(p => { const l = C.layerFor(p.id); return '<div class="lay' + (L && p.id === L.id ? ' on' : '') + '"><div class="row" style="justify-content:space-between"><h3 style="margin:0">' + esc(p.name) + '</h3>' + (L && p.id === L.id ? '<span class="tag">Yours</span>' : '') + '</div><div class="note">' + esc(p.gm) + ' · ' + (p.gmSrc === 'lens' ? 'Chess Lens pick' : p.gmSrc === 'reported' ? 'Chess.com match (reported)' : 'Chess.com match') + ' · style: ' + esc(p.style) + '</div><p style="font-size:14px">' + esc(p.blurb) + '</p>' + axisHTML(axObj(p.ax), null, false).replace(/class="me"/g, 'class="me lay"') + '<p class="note">' + (l.fit ? 'Tuned on ' + l.fit.n + ' of ' + esc(l.fit.from) + '\'s decisions' + (l.fit.note ? ' (' + esc(l.fit.note) + ')' : '') : 'Hand-tuned') + (l.modes ? ' · Firouzja / Karpov modes' : '') + '</p></div>'; }).join('') +
+  h += '<div class="sec"><div class="wrap"><h2>All 16 layers</h2><p class="lead">One per row of Chess.com\'s personality quiz: each row is one combination of the four poles. Each layer is tuned equally on two players: the row\'s current Chess.com exemplar and the player who held the same row in the original 2015 quiz. Chess Lens assigns the one that fits you; this list is for reference.</p><div class="layers">' +
+    C.PERSONALITIES.map(p => { const l = C.layerFor(p.id); return '<div class="lay' + (L && p.id === L.id ? ' on' : '') + '"><div class="row" style="justify-content:space-between"><h3 style="margin:0">' + esc(p.name) + '</h3>' + (L && p.id === L.id ? '<span class="tag">Yours</span>' : '') + '</div><div class="note">' + esc(p.poles.join(' · ')) + (C.COACHES && C.COACHES[p.id] ? ' · Coach: ' + esc(C.COACHES[p.id].name + ', ' + C.COACHES[p.id].title) : '') + '</div><div class="note">' + rowPlayersHTML(p) + '</div><p style="font-size:14px">' + esc(p.blurb) + '</p>' + axisHTML(axObj(p.ax), null, false).replace(/class="me"/g, 'class="me lay"') + '<p class="note">' + (l.fit ? 'Tuned on ' + l.fit.players.map(x => x.n + ' decisions by ' + esc(x.name)).join(' and ') + (l.modes ? ', with separate weights for ' + Object.values(l.modes).map(m => m.label).join(' and ') : '') : 'Tuned from the poles only') + '</p></div>'; }).join('') +
     '</div><details style="margin:16px 0 28px"><summary>Override the assigned layer</summary><p class="note">Normally the layer follows your games. Pick one by hand only if you want to train towards a different master.</p><div class="row"><select id="ovrSel" style="max-width:260px">' + C.PERSONALITIES.map(p => '<option value="' + esc(p.id) + '"' + (L && p.id === L.id ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select><button type="button" id="ovrSet">Use it</button>' + (st && st.mode === 'manual' ? '<button type="button" class="alt" id="ovrAuto">Back to automatic</button>' : '') + '</div></details>' +
-    '<p class="note" style="padding-bottom:24px">Axis positions are Chess Lens\'s reading of each personality\'s description. "Chess.com match" means Chess.com\'s own personality page names that player; "reported" means players quote it from their results; for the rest Chess Lens chose the closest master.</p></div></div>';
+    '<p class="note" style="padding-bottom:24px">Rows, poles, pole scores, exemplars and suggested openings are from Chess.com\'s personality quiz (chesspersonality.com); the 2015 types are from the original quiz. Rows match across the two versions, names do not: the 2015 "Magician" row (Tal) is today\'s Caveman.</p></div></div>';
   body.innerHTML = h;
   const tg = $('#testGo'); if (tg) tg.onclick = () => openTest();
   const os = $('#ovrSet'); if (os) os.onclick = () => { setLayerManual($('#ovrSel').value); renderStyle(); window.scrollTo(0, 0); };
@@ -779,7 +780,7 @@ function mineItem(x) {
 function buildLessons() {
   const R = ensureReport(); const pack = PACK || [];
   const L = [];
-  const lay = currentLayer(), star = lay && lay.personality.data;
+  const lay = currentLayer();
   const byTheme = (t, kinds) => pack.filter(p => p.themes.includes(t) && (!kinds || kinds.includes(p.kind)));
   const fill = (items, key, n) => shuffle(items, key).slice(0, n);
   if (R) {
@@ -805,24 +806,19 @@ function buildLessons() {
       if (mine.length) L.push({ id: 'op', title: 'Opening mistakes from your games', sub: 'The early moves where you lost the most.', concept: ['Most opening losses are tactical: an undefended piece, a pin, or a weak f7/f2.', 'In the opening, ask: is every piece defended, and what does the opponent\'s last move attack?'], items: mine });
     }
   }
-  // the Magician layer's two modes get their own lessons
-  if (lay && lay.modes) {
-  const att = pack.filter(p => p.kind === 'tactic' && p.phase !== 'endgame' && p.themes.some(t => /Castled King|Vulnerable King|Sacrifice|Mating Net|Mate in/.test(t)) && /Tal|Kasparov|Alekhine|Fischer/.test(p.star));
-  L.push({ id: 'firouzja', title: 'Attack like Firouzja', sub: 'Sharp king attacks from Tal, Kasparov, Alekhine and Fischer: the Magician\'s attacking side.', concept: ['In sharp positions, the side that keeps forcing wins. Count attackers against defenders near the king, then try checks, captures and sacrifices in that order.', 'Firouzja\'s trademark is speed: he chooses the move that keeps the opponent busy, even at a small cost in material.'], items: fill(att, 'att', 7).map(masterItem) });
-  }
-  const sq = pack.filter(p => p.kind === 'squeeze');
-  if (lay && lay.modes) L.push({ id: 'karpov', title: 'The Karpov squeeze', sub: 'Quiet positions with an edge: find the restraining move a world champion played.', concept: ['When you are slightly better and there are no tactics, take away the opponent\'s good moves before making your own plans.', 'Ask: what does my opponent want to do next? Can I prevent it while improving my worst piece?'], items: fill(sq.filter(p => p.star === 'Karpov').concat(sq.filter(p => p.star !== 'Karpov')), 'sq', 7).map(masterItem), tol: 4 });
   if (!L.some(l => l.id === 'def')) L.push({ id: 'def', title: 'Only-move defence', sub: 'When one move holds and every other loses. From Karpov, Carlsen, Kasparov and more.', concept: C.THEMES.Defense, items: fill(pack.filter(p => p.kind === 'defense' && p.phase !== 'endgame'), 'def', 7).map(masterItem) });
   if (!L.some(l => l.id === 'eg')) L.push({ id: 'eg', title: 'Endgame technique', sub: 'Precise winning moves in master endgames (Capablanca, Carlsen, Karpov).', concept: ['Endgames reward precise, patient technique: activate the king, create a passed pawn, and cut off the enemy king.', 'Before moving, ask: where is my king going, which pawn becomes passed, what does my opponent want?'], items: fill(pack.filter(p => p.kind === 'technique'), 'eg', 7).map(masterItem) });
-  if (lay && !star) {
+  // every layer gets the same lessons: decision positions from each of its two players' games
+  if (lay) {
+    for (const k of lay.personality.players) {
+      const nm = C.playerName(k), mine = pack.filter(p => p.star === k && p.kind === 'style');
+      if (mine.length >= 4) L.unshift({ id: 'think_' + k, title: 'Think like ' + nm, sub: 'Positions from ' + nm + '\'s ' + (C.isOnline(k) ? 'Chess.com' : 'classical') + ' games where several moves were about equal. ' + nm + ' is one of the two players behind your ' + lay.name.replace('The ', '') + ' layer.', concept: [lay.personality.blurb, 'Several moves are fine here. Decide first what ' + nm + ' would care about, then pick the move; the answer shows what ' + nm + ' played.'], items: fill(mine, 'th' + k, 7).map(masterItem) });
+    }
+  }
+  if (lay && !L.some(l => l.id.startsWith('think_'))) {
     const st = lay.personality.style;
     const pick = /Attacking|Dynamic/.test(st) ? pack.filter(p => p.kind === 'tactic' && p.phase !== 'endgame' && p.themes.some(t => /Castled King|Vulnerable King|Sacrifice|Mat/.test(t))) : /Positional|Technical|Logical/.test(st) ? pack.filter(p => p.kind === 'squeeze' || p.kind === 'technique') : /Tricky/.test(st) ? pack.filter(p => p.kind === 'defense') : pack.filter(p => p.kind === 'tactic');
     if (pick.length >= 4) L.unshift({ id: 'layer_' + lay.id, title: 'Train like ' + lay.name.replace('The ', 'the '), sub: 'Positions that suit your ' + lay.name.replace('The ', '') + ' layer (' + lay.gm + '\'s kind of chess).', concept: [lay.personality.blurb, 'Before moving, ask what ' + lay.gm + ' would care about most here.'], items: fill(pick, 'lay' + lay.id, 7).map(masterItem) });
-  }
-  if (star) {
-    const mine = pack.filter(p => p.star === star && p.kind !== 'technique');
-    const nm = star === 'Kasparov' && lay.personality.gm !== 'Garry Kasparov' ? 'Kasparov (closest to ' + lay.name.replace('The ', 'the ') + ')' : star;
-    if (mine.length >= 4) L.unshift({ id: 'layer_' + star, title: 'Think like ' + nm, sub: 'Critical moments from ' + star + '\'s own games, the master behind your ' + lay.name.replace('The ', '') + ' layer.', concept: [lay.personality.blurb, 'For each position, decide first what ' + star + ' would care about here, then find the move.'], items: fill(mine, 'lay' + star, 7).map(masterItem) });
   }
   if (R && R.SW.strengths[0]) {
     const s = R.SW.strengths[0]; const t = s.key.startsWith('theme_') ? s.key.slice(6) : null;
@@ -873,18 +869,20 @@ async function openLesson(lesson, idx) {
     '<div>' + conceptHTML + '<h2>Read the position</h2>' + (D ? sidesHTML(D) + '<h3 style="margin-top:14px">How to read it, step by step</h3>' + stepsHTML(D) : '') + '<div id="lpMagic"></div></div></div>');
   const board = Board($('#lpBoard'), { interactive: true });
   board.set(it.fen, { orient: turn });
-  const st = { lines: null, solved: false, hints: 0, attempts: 0 };
+  const st = { lines: null, solved: false, hints: 0, attempts: 0, ground: groundFor(it) };
   OVSTATE = st;
+  if (st.ground && activeLayer()) $('#lpPrompt').insertAdjacentHTML('afterend', '<p class="note">' + (st.ground.mode === 'exact' ? esc(coachName()) + ' only accepts the best move.' : st.ground.mode === 'strong' ? 'Strong ground for you (' + esc(st.ground.skill.label) + '): only ' + esc(coachName()) + '\'s own move counts.' : 'Ground you are still building (' + esc(st.ground.skill.label) + '): any good move counts.') + '</p>');
   const linesP = Engine.analyse(it.fen, { depth: 15, multipv: 3 }).then(r => { st.lines = r.lines; return r.lines; }).catch(() => null);
   const bestLine = () => (st.lines && st.lines[0]) || { pv: it.pv || [it.best], cp: it.cp, mate: it.mate };
   const tol = lesson.tol || (it.kind === 'squeeze' ? 4 : 3);
-  const showCorrect = (uci, how) => {
+  const showCorrect = (uci, how, mp) => {
     st.solved = true;
     const bl = bestLine();
     const ex = C.explainBest(it.fen, bl, prevMove);
     const mySan = C.sanOf(it.fen, uci);
-    let h = '<div class="verdict ok"><h3>' + (how === 'shown' ? 'The answer: ' + esc(C.sanOf(it.fen, bl.pv[0])) : how === 'best' ? esc(mySan) + ' is correct' : esc(mySan) + ' works too') + '</h3>' +
-      (how === 'good' ? '<p>Your move is within ' + tol + '% of the engine\'s choice. The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>.</p>' : '') +
+    let h = '<div class="verdict ok"><h3>' + (how === 'shown' ? 'The answer: ' + esc(C.sanOf(it.fen, bl.pv[0])) : how === 'best' ? esc(mySan) + ' is correct' : how === 'patron' ? esc(mySan) + ' is ' + esc(coachName()) + '\'s move' : esc(mySan) + ' works too') + '</h3>' +
+      (how === 'patron' && mp ? '<p>' + esc(mp.reason || '') + (mp.objective ? ' It is the engine\'s top move too.' : ' The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>, about as good.') + '</p>' : '') +
+      (how === 'good' ? '<p>' + (st.ground && st.ground.mode === 'weak' ? 'This is ground you are still building (' + esc(st.ground.skill.label) + '), so any good move counts. ' : 'Your move is within ' + tol + '% of the engine\'s choice. ') + 'The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>.</p>' : '') +
       '<p><b>Why it works:</b> ' + esc(ex.text) + '</p><div class="line">' + esc(ex.line) + '</div>' + (ex.tags.length ? ex.tags.map(t => '<span class="tag">' + esc(t.tag) + '</span>').join('') : '') +
       (it.src === 'master' && it.playedSan ? '<p class="note">In the game, ' + esc(it.gm) + ' played <b>' + esc(it.playedSan) + '</b>' + (it.played === bl.pv[0] ? ', the engine\'s choice too.' : '.') + '</p>' : '') +
       (it.src === 'mine' && it.playedSan ? '<p class="note">In your game you played <b>' + esc(it.playedSan) + '</b>.</p>' : '') +
@@ -911,14 +909,34 @@ async function openLesson(lesson, idx) {
     $('#lpVerdict').innerHTML = '<p class="note">Checking ' + esc(m.san) + '…</p>';
     const ls = st.lines || await linesP;
     const bl = bestLine();
-    if (uci === bl.pv[0]) return showCorrect(uci, 'best');
     const inLines = (ls || []).find(l => l.pv[0] === uci);
-    if (inLines && C.lineWP(bl) - C.lineWP(inLines) < tol) return showCorrect(uci, 'good');
+    const good = uci === bl.pv[0] || (inLines && C.lineWP(bl) - C.lineWP(inLines) < tol);
+    // strong ground: only the coach's own move counts (the layer's pick among near-equal moves, not the engine's)
+    if (st.ground && st.ground.mode === 'strong' && ls && ls.length >= 2 && activeLayer()) {
+      await loadLayers();
+      const mp = C.layerPick(it.fen, ls, activeLayer());
+      if (mp && uci === mp.uci) return showCorrect(uci, 'patron', mp);
+      if (mp && good) {
+        const cn = coachName();
+        $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(m.san) + ' is a good move, but not ' + esc(cn) + '\'s</h3><p>This is your strong ground (' + esc(st.ground.skill.label) + '), so ' + esc(cn) + ' only accepts the move they would play here. Which move fits their way of playing?</p><div class="row"><button type="button" id="lpRetry">Try again</button></div></div>';
+        $('#lpRetry').onclick = () => { board.set(it.fen, { orient: turn }); $('#lpVerdict').innerHTML = ''; };
+        return;
+      }
+    }
+    if (uci === bl.pv[0]) return showCorrect(uci, 'best');
+    if (st.ground && st.ground.mode === 'exact' && !c.isCheckmate()) {
+      $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(m.san) + ' is not the best move</h3><p>' + esc(coachName()) + ' only accepts the best move. Look again.</p><button type="button" class="alt" id="lpRetry">Try again</button></div>';
+      $('#lpRetry').onclick = () => { board.set(it.fen, { orient: turn }); $('#lpVerdict').innerHTML = ''; };
+      return;
+    }
+    // weak ground: any good move is accepted (anything the engine rates Good or better)
+    const tolHere = st.ground && st.ground.mode === 'weak' ? Math.max(tol, 5) : tol;
+    if (inLines && C.lineWP(bl) - C.lineWP(inLines) < tolHere) return showCorrect(uci, 'good');
     if (c.isCheckmate()) return showCorrect(uci, 'good');
     let after;
     try { const r = await Engine.analyse(c.fen(), { depth: 13, multipv: 1 }); after = r.lines[0] || { cp: 0, pv: [] }; } catch (e) { after = { cp: 0, pv: [] }; }
     const ex = C.explainAttempt(it.fen, uci, after, bl, prevMove);
-    if (ex.loss < tol) return showCorrect(uci, 'good');
+    if (ex.loss < (st.ground && st.ground.mode === 'weak' ? Math.max(tol, 5) : tol)) return showCorrect(uci, 'good');
     const refu = after.pv && after.pv[0];
     $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(ex.san) + ' is ' + (ex.verdict === 'blunder' ? 'a blunder' : ex.verdict === 'mistake' ? 'a mistake' : 'not the best') + '</h3><p>Winning chances drop from ' + Math.round(ex.wpBest) + '% to ' + Math.round(ex.wpTry) + '%.</p><p><b>Why it\'s wrong:</b> ' + esc(ex.text) + '</p>' + (ex.refutation ? '<div class="line">' + esc(ex.refutation) + '</div>' : '') + (ex.tags && ex.tags.length ? ex.tags.map(t => '<span class="tag">' + esc(t.tag) + '</span>').join('') : '') + '<div class="row" style="margin-top:8px"><button type="button" id="lpRetry" class="alt">Try again</button></div></div>';
     if (refu) board.setArrows([{ u: refu, c: '#c8372d' }]);

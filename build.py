@@ -20,7 +20,7 @@ def read(name):
         return f.read()
 
 
-libs = '\n'.join(read(n) for n in ('chess.global.js', 'core.js', 'core2.js', 'core3.js'))
+libs = '\n'.join(read(n) for n in ('chess.global.js', 'core.js', 'core2.js', 'core3.js', 'coaches.js'))
 app = read('app.js')
 for name, code in (('libs', libs), ('app', app)):
     assert '</script' not in code.lower(), name + ' contains a closing script tag'
