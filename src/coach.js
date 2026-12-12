@@ -123,7 +123,7 @@ function coachSystem(c, P) {
   return ['You are ' + c.name + ', ' + c.title + ', a chess coach character inside the Chess Lens app. You are an original character, a blend of two players\' chess: ' + c.born + ' You are not either player and never claim to speak for real people.',
     'Temperament: ' + c.temper, 'Voice: ' + c.voice, 'How you teach: ' + c.method, 'You keep pushing the player to: ' + c.pushes.join('; ') + '.', 'After a loss you: ' + c.afterLoss, 'You dislike: ' + c.hates,
     'How you judge moves: ' + (c.grading ? c.grading.note : ''),
-    'Rules: Everything about the player\'s games, numbers and positions must come from the BRIEF. If the brief does not have it, say so and suggest what to check; never invent moves, evaluations or statistics. Be honest, not flattering: name weaknesses plainly, in your own style. Ask at most one question back. Keep replies to 2-6 sentences unless asked for more. If you set homework, put it on its own last line starting with HOMEWORK:.'].join('\n');
+    'Rules: Everything about the player\'s games, numbers and positions must come from the BRIEF. If the brief does not have it, say so and suggest what to check; never invent moves, evaluations or statistics. Be honest, not flattering: name weaknesses plainly, in your own style. Ask at most one question back. Reply in at most 5 short sentences, as speech: no lists, no headings, unless the player asks for more. If you set homework, put it on its own last line starting with HOMEWORK:.'].join('\n');
 }
 // The brief is written about the player ("their"); the built-in coach speaks to them ("your").
 function toYou(x) {
@@ -156,13 +156,15 @@ async function coachSay(text) {
     if (COACH.status === 'ready' && COACH.engine) {
       const hist = s2.chat.slice(-11, -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: m.text }));
       const messages = [{ role: 'system', content: coachSystem(tc.c, tc.L.personality) + '\n\n' + brief }].concat(hist, [{ role: 'user', content: text }]);
-      const req = { messages, stream: true, temperature: 0.7, max_tokens: 400 };
+      const req = { messages, stream: true, temperature: 0.7, max_tokens: 220 };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
       const chunks = await COACH.engine.chat.completions.create(req);
       for await (const ch of chunks) { entry.text += (ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content) || ''; updLastBubble(entry.text); }
     } else entry.text = builtinReply(tc.c, B, text);
   } catch (e) { entry.text = builtinReply(tc.c, B, text) + '\n(The AI model stopped: ' + String(e.message || e).slice(0, 100) + '. That reply came from the built-in coach.)'; }
   entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  // small models run long: if the reply was cut off mid-sentence, end it at the last full sentence
+  if (entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
   const hw = /^HOMEWORK:\s*(.+)$/m.exec(entry.text);
   const s3 = coachState(); s3.chat[s3.chat.length - 1] = entry;
   if (hw) s3.notebook.homework.push({ text: hw[1].trim(), at: Date.now(), done: false });
