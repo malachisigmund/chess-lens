@@ -33,6 +33,13 @@ input,select{min-height:44px;font-size:16px;border-radius:12px;border:1px solid 
 .msg .board.cb{width:min(320px,70vw);margin-top:8px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .chips .chip{font-size:13px;padding:6px 10px}
+
+nav.tabs a.dot{position:relative}
+nav.tabs a.dot::after{content:"";position:absolute;top:6px;right:22%;width:8px;height:8px;border-radius:50%;background:#d9534f}
+.gauge{display:grid;grid-template-columns:90px 1fr 70px;align-items:center;gap:8px;font-size:13px;margin:4px 0}
+.gauge .gt{position:relative;height:8px;border-radius:4px;background:rgba(127,127,127,.18);overflow:hidden}
+.gauge .gt i{position:absolute;top:0;bottom:0;left:0;background:var(--you);border-radius:4px}
+.gauge .gv{opacity:.75}
 </style>
 <style>
 /* Piece set: cburnett (Colin M.L. Burnett), GPLv2+ — via chessground */
@@ -5975,6 +5982,7 @@ function buildReport() {
   REPORT = { A, M, SW, ST, PF, CA, SP, list, user: s.user, floor: s.floor, classes: s.classes };
   REPORT_DIRTY = false; LESSONS = null;
   REPORT.layer = assignLayer(REPORT);
+  if (typeof analystTick === 'function') { try { analystTick(REPORT); } catch (e) { console.warn('analyst', e); } }
   return REPORT;
 }
 function ensureReport() { if (REPORT_DIRTY || !REPORT) buildReport(); return REPORT; }
@@ -6688,10 +6696,88 @@ const COACH_MODELS = [
 const COACH = { engine: null, model: null, status: 'asleep', busy: false, msg: '' };
 function coachState() {
   const s = LS.get('coach', null) || {};
-  return Object.assign({ notebook: { goals: [], struggles: [], notes: [], homework: [] }, chat: [], sessions: 0, model: null, lastSession: 0 }, s);
+  return Object.assign({ notebook: { goals: [], struggles: [], notes: [], homework: [] }, chat: [], sessions: 0, model: null, lastSession: 0, player: null, history: [], seenIds: [], pending: null, works: {}, moodAt: 0 }, s);
 }
 function saveCoach(s) { s.chat = s.chat.slice(-40); LS.set('coach', s); }
 function theCoach() { const L = currentLayer(); return L && C.COACHES ? { c: C.COACHES[L.id], L } : null; }
+
+/* ---- the Analyst's running read on the player (the Director's "menace gauge") ----
+   Updated after every analysis (analystTick, called from buildReport) and after every conversation.
+   All values are 0..1 except momentum (-1..1). Kept on this device with the coach state. */
+const HW_TYPES = [['review', /analy[sz]e|annotate|review|go over|write down/i], ['drill', /puzzle|drill|tactic|exercise|calculate|visuali/i], ['opening', /opening|repertoire|prepare|theory/i], ['mindset', /breath|tilt|calm|sleep|break|rest|mood|routine|slow down/i], ['practice', /play \d+|next \d+ games|games? (?:of|with|in)|rapid|classical|blitz/i]];
+const hwType = t => (HW_TYPES.find(([, re]) => re.test(t || '')) || ['other'])[0];
+const clamp01 = x => Math.max(0, Math.min(1, x));
+function playerRead(R, s) {
+  const games = R.list.slice().sort((a, b) => (b.meta.endTime || 0) - (a.meta.endTime || 0));
+  const sc = r => r === 'win' ? 1 : r === 'draw' ? 0.5 : 0, mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const res = games.map(g => g.meta.result);
+  let streak = 0; const first = res[0]; for (const r of res) { if (r === first && r !== 'draw') streak++; else break; }
+  const last10 = mean(res.slice(0, 10).map(sc)), prev10 = mean(res.slice(10, 20).map(sc));
+  const T = R.A.timeline.slice().reverse(); // newest first: {t, acc, peer}
+  const accRecent = mean(T.slice(0, 10).map(x => x.acc).filter(x => x != null)), accBase = mean(T.slice(10, 50).map(x => x.acc).filter(x => x != null));
+  // latest session: games chained less than 45 minutes apart
+  let sess = games.length ? 1 : 0; for (let i = 1; i < games.length; i++) { if ((games[i - 1].meta.endTime || 0) - (games[i].meta.endTime || 0) < 45 * 60e3) sess++; else break; }
+  const late = games.slice(0, sess).filter(g => { const h = new Date(g.meta.endTime || 0).getHours(); return h >= 0 && h < 5; }).length;
+  const mood = s.moodAt && Date.now() - s.moodAt < 24 * 3600e3;
+  const hw = s.notebook.homework.slice(-6);
+  return {
+    at: Date.now(), n: R.A.n,
+    confidence: clamp01(0.5 + 0.6 * ((last10 == null ? 0.5 : last10) - 0.5) + (accRecent != null && accBase != null ? 0.03 * (accRecent - accBase) : 0) - (mood ? 0.15 : 0)),
+    tilt: clamp01((first === 'loss' ? 0.18 * streak : 0) + (mood ? 0.35 : 0) + (accRecent != null && accBase != null && accRecent < accBase - 3 ? 0.2 : 0)),
+    fatigue: clamp01(0.05 * sess + (sess ? 0.5 * late / sess : 0)),
+    momentum: last10 != null && prev10 != null ? Math.max(-1, Math.min(1, 2 * (last10 - prev10))) : 0,
+    streak: first === 'loss' ? -streak : first === 'win' ? streak : 0, sessionGames: sess, lateGames: late,
+    followThrough: hw.length ? hw.filter(h => h.done).length / hw.length : null,
+    focus: R.SW.weaknesses[0] ? { key: R.SW.weaknesses[0].key, label: R.SW.weaknesses[0].label } : null
+  };
+}
+// Called after every report build: refresh the read, judge homework that has had time to work, and decide whether
+// the coach should open the next conversation itself (a check-in), like the Director deciding when to send the alien.
+function analystTick(R) {
+  if (!R || !R.list || !currentLayer()) return;
+  const s = coachState();
+  const ids = R.list.map(r => r.id || (r.meta && r.meta.id)).filter(Boolean);
+  const fresh = ids.filter(id => !s.seenIds.includes(id));
+  const P = playerRead(R, s); s.player = P;
+  s.history = (s.history || []).concat([{ at: P.at, c: +P.confidence.toFixed(2), t: +P.tilt.toFixed(2), f: +P.fatigue.toFixed(2), m: +P.momentum.toFixed(2) }]).slice(-30);
+  // homework that has had 10+ new games: did the skill it targeted move?
+  const sk = Object.fromEntries(R.SW.all.map(x => [x.key, x]));
+  const judged = [];
+  for (const h of s.notebook.homework) {
+    if (h.result || !h.area || R.A.n - (h.baseN || 0) < 10 || !sk[h.area]) continue;
+    const d = sk[h.area].score - (h.base || 0);
+    h.result = d > 0.15 ? 'improved' : d < -0.15 ? 'worse' : 'same'; h.judgedAt = Date.now();
+    const w = s.works[h.type] = s.works[h.type] || { tried: 0, improved: 0 }; w.tried++; if (h.result === 'improved') w.improved++;
+    judged.push(h);
+  }
+  // check-in triggers (only when there are new games since the coach last looked)
+  if (fresh.length && s.seenIds.length) {
+    const recent = R.list.filter(r => fresh.includes(r.id || (r.meta && r.meta.id)));
+    const w = recent.filter(r => r.meta.result === 'win').length, l = recent.filter(r => r.meta.result === 'loss').length;
+    const reasons = [recent.length + ' new games since you last talked (' + w + ' won, ' + l + ' lost)'];
+    const dirs = [];
+    if (P.streak <= -3) dirs.push('They are on a ' + (-P.streak) + '-game losing streak. Check how they are before any chess.');
+    if (P.streak >= 3) dirs.push('They have won ' + P.streak + ' in a row. Celebrate briefly, then raise the bar.');
+    if (P.lateGames >= 3) dirs.push('They played ' + P.lateGames + ' games after midnight in their last session. Mention rest, in your own way.');
+    if (P.sessionGames >= 12) dirs.push('Their last session was ' + P.sessionGames + ' games long. Ask about fatigue.');
+    for (const h of judged) dirs.push('Homework result: "' + h.text + '" targeted ' + h.areaLabel + ', which ' + (h.result === 'improved' ? 'has improved' : h.result === 'worse' ? 'has got worse' : 'has not moved') + ' over the ' + (R.A.n - h.baseN) + ' games since. Tell them.');
+    if (s.lastSession && Date.now() - s.lastSession > 4 * 24 * 3600e3) dirs.push('It has been ' + Math.round((Date.now() - s.lastSession) / 86400e3) + ' days since you last talked. Welcome them back.');
+    s.pending = { at: Date.now(), reasons, directions: dirs, games: { n: recent.length, w, l }, away: s.lastSession ? Date.now() - s.lastSession : 0 };
+  }
+  s.seenIds = [...new Set(s.seenIds.concat(ids))].slice(-2000);
+  saveCoach(s); coachBadge();
+}
+function coachBadge() { const a = document.querySelector('nav.tabs a[data-v="coach"]'); if (a) a.classList.toggle('dot', !!coachState().pending); }
+// Reply plans: the Analyst decides the shape of each reply; the model only fills in the words.
+function replyPlan(intent, P) {
+  const hot = P && (P.tilt >= 0.5 || P.streak <= -3);
+  if (intent === 'feelings' || hot) return ['Acknowledge how they feel in one sentence, in your own manner.', 'Give one small, fixable thing for the next game.', 'Ask one question about how they are.'];
+  if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the brief.', 'Give the principle to remember, in one sentence.'];
+  if (intent === 'plan') return ['Name the one focus area from the brief.', 'Give one concrete exercise for it.', 'End with a line starting HOMEWORK: describing that exercise.'];
+  if (intent === 'openings') return ['Say what the opening numbers in the brief show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
+  if (intent === 'checkin') return ['Open the conversation yourself: say what you noticed (from the brief).', 'Follow the directions.', 'Ask one question.'];
+  return ['Answer what they asked, using only the brief.', 'Add one push in your own style.', 'Ask one question if it helps.'];
+}
 
 /* ---- device check and model choice ---- */
 async function coachDevice() {
@@ -6741,6 +6827,16 @@ function analystBrief(text) {
   if (!R) { f('The player has not analysed any games yet.'); d('Encourage them to analyse their games on the Analyse tab first; you can still talk about goals.'); return out; }
   const M = R.M, A = R.A;
   f('Games analysed: ' + A.n + (A.avgRating ? ', average rating ' + Math.round(A.avgRating) : '') + '. Accuracy ' + (M.you.acc != null ? M.you.acc.toFixed(1) : '–') + ' vs peers ' + (M.peers.acc != null ? M.peers.acc.toFixed(1) : '–') + ' (peers = their opponents in the same games).');
+  const PR = s.player;
+  if (PR) {
+    f('Analyst read (0-1): confidence ' + PR.confidence.toFixed(2) + ', tilt ' + PR.tilt.toFixed(2) + ', fatigue ' + PR.fatigue.toFixed(2) + ', momentum ' + PR.momentum.toFixed(2) + (PR.streak ? ', current streak ' + (PR.streak > 0 ? PR.streak + ' wins' : -PR.streak + ' losses') : '') + (PR.followThrough != null ? ', homework done ' + Math.round(PR.followThrough * 100) + '%' : '') + '.');
+    if (PR.tilt >= 0.5) d('Their tilt reading is high: be steady and kind, keep it short, no long lists of problems.');
+    else if (PR.confidence >= 0.7 && PR.momentum > 0.2) d('They are on a high: you can push harder than usual.');
+    if (PR.fatigue >= 0.6) d('They look tired (long or late sessions): suggest a break before more chess.');
+  }
+  const tried = Object.entries(s.works || {}).filter(([, w]) => w.tried);
+  if (tried.length) { f('Homework that has worked for this player: ' + tried.map(([k, w]) => k + ' ' + w.improved + ' of ' + w.tried + ' improved').join(', ') + '.'); const best = tried.filter(([, w]) => w.improved / w.tried >= 0.5).map(([k]) => k), bad = tried.filter(([, w]) => w.tried >= 2 && !w.improved).map(([k]) => k); if (best.length) d('Prefer homework of these kinds: ' + best.join(', ') + '.'); if (bad.length) d('These kinds of homework have not worked for them; try something else: ' + bad.join(', ') + '.'); }
+  if (PR && PR.focus) out.focus = PR.focus;
   const P = R.layer && C.PERSONALITIES.find(p => p.id === R.layer.id);
   if (P) f('Their row: ' + P.name + ' (' + P.poles.join(', ') + ').');
   if (R.SW.strengths.length) f('Strengths: ' + R.SW.strengths.slice(0, 3).map(x => x.label + ' (' + fmtSkill(x, x.you) + ' vs ' + fmtSkill(x, x.peer) + ')').join('; ') + '.');
@@ -6760,7 +6856,7 @@ function analystBrief(text) {
   const hw = nb.homework.filter(h => !h.done);
   if (hw.length) { f('Homework you set: ' + hw.map(h => h.text).join('; ') + '.'); if (s.chat.length && Date.now() - (s.lastSession || 0) > 3 * 3600e3) d('New session: ask how the homework went before anything else.'); }
   // feelings
-  if (/tilt|frustrat|angry|annoy|sad|depress|hate|give up|quit|stress|nervous|anxious|scared|burn/.test(t)) { out.intent = 'feelings'; d('They are telling you how they feel. Respond to that first, as a person, in your own manner, before any chess advice.'); }
+  if (/tilt|frustrat|angry|annoy|sad|depress|hate|give up|quit|stress|nervous|anxious|scared|burn/.test(t)) { s.moodAt = Date.now(); out.intent = 'feelings'; d('They are telling you how they feel. Respond to that first, as a person, in your own manner, before any chess advice.'); }
   // topic retrieval
   if (/open|repertoire|e4|d4|sicilian|london|gambit/.test(t)) {
     out.intent = out.intent === 'feelings' ? out.intent : 'openings';
@@ -6785,6 +6881,7 @@ function analystBrief(text) {
   const m2 = /\bi (?:struggle|have trouble|keep|always|can't|cannot)\s+([^.!?]{3,120})/i.exec(text || ''); if (m2) nb.struggles.push(m2[0].trim());
   const m3 = /\bi (?:have|only have|can do)\s+(\d+[^.!?]{0,40}(?:hour|minute|day|week)[^.!?]{0,40})/i.exec(text || ''); if (m3) nb.notes.push('time available: ' + m3[1].trim());
   for (const k of ['goals', 'struggles', 'notes']) nb[k] = [...new Set(nb[k])].slice(-8);
+  out.plan = replyPlan(out.intent, PR);
   saveCoach(s);
   return out;
 }
@@ -6806,27 +6903,44 @@ const lcFirst = x => x ? x.charAt(0).toLowerCase() + x.slice(1) : x;
 function builtinReply(c, B, text) {
   const name = c.name, facts = B.facts, push = c.pushes[(coachState().chat.length / 2 | 0) % c.pushes.length];
   const pick = re => toYou(facts.find(x => re.test(x)));
+  if (B.intent === 'checkin') {
+    const st = coachState(), P = st.player || {}, pd = st.pending || {}, gm = pd.games || { n: 0, w: 0, l: 0 };
+    const bits = [(pd.away > 4 * 86400e3 ? 'Good to see you back. ' : '') + 'Since we last talked you played ' + gm.n + ' games: ' + gm.w + ' won, ' + gm.l + ' lost.'];
+    if (P.streak <= -3) bits.push('That is ' + (-P.streak) + ' losses in a row. ' + c.afterLoss);
+    else if (P.streak >= 3) bits.push(P.streak + ' wins in a row. Good. Now we raise the bar.');
+    if (P.lateGames >= 3) bits.push('Several of those were after midnight. Sleep is training too.');
+    const hwLine = B.directions.find(x => /^Homework result/.test(x)); if (hwLine) bits.push(hwLine.replace(/^Homework result: /, 'Your homework ').replace(/ Tell them\.$/, ''));
+    return bits.join(' ') + ' How are you feeling about your chess right now?';
+  }
   if (B.intent === 'feelings') return '(' + name + ' ' + lcFirst(c.afterLoss) + ') ' + (pick(/^Last/) || '') + ' One thing for the next game: ' + lcFirst(push) + '.';
   if (B.intent === 'review') return (pick(/^Game to discuss/) || 'I need an analysed game to look at.') + ' What were you thinking at that moment?';
   if (B.intent === 'openings') return (pick(/^Openings/) || 'I don\'t have enough games per opening yet.') + ' ' + (pick(/^Openings Chess.com/) || '');
-  if (B.intent === 'plan') return (pick(/^Weaknesses/) || '') + ' ' + (pick(/^Skills their row/) || '') + ' Start here: ' + lcFirst(push) + '.\nHOMEWORK: ' + push;
+  if (B.intent === 'plan') {
+    const foc = B.focus, th = foc && foc.key.startsWith('theme_') ? foc.key.slice(6) : null;
+    const task = th ? 'Solve 15 "' + th + '" puzzles on Chess.com this week, then play as normal' : foc ? 'In your next 10 games, whenever ' + foc.label.toLowerCase() + ' comes up, stop and check the opponent\'s best reply before you move' : push;
+    return (pick(/^Weaknesses/) || '') + ' ' + (pick(/^Skills their row/) || '') + (foc ? ' The one to fix first: ' + foc.label + '.' : '') + ' ' + push + '.\nHOMEWORK: ' + task;
+  }
   return [pick(/^Strengths/), pick(/^Weaknesses/), pick(/^Why their mistakes/)].filter(Boolean).slice(0, 2).join(' ') + ' ' + push + '. What do you want to work on?';
 }
-async function coachSay(text) {
+function briefText(B) {
+  return 'BRIEF (private, from the Analyst):\nFacts:\n- ' + B.facts.join('\n- ') + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (follow in order, one or two sentences per step):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
+}
+async function coachSay(text, opening) {
   const tc = theCoach(); if (!tc || COACH.busy) return;
   const s = coachState();
   if (!s.chat.length || Date.now() - (s.lastSession || 0) > 3 * 3600e3) s.sessions++;
-  s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog();
-  const B = analystBrief(text);
-  const brief = 'BRIEF (private, from the Analyst):\nFacts:\n- ' + B.facts.join('\n- ') + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '');
+  if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
+  const B = analystBrief(opening ? '' : text);
+  if (opening) { B.intent = 'checkin'; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan('checkin', coachState().player); }
+  const brief = briefText(B);
   const s2 = coachState(); s2.lastSession = Date.now();
   const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null };
   s2.chat.push(entry); saveCoach(s2);
   COACH.busy = true; renderCoachLog();
   try {
     if (COACH.status === 'ready' && COACH.engine) {
-      const hist = s2.chat.slice(-11, -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: m.text }));
-      const messages = [{ role: 'system', content: coachSystem(tc.c, tc.L.personality) + '\n\n' + brief }].concat(hist, [{ role: 'user', content: text }]);
+      const hist = s2.chat.slice(-11, opening ? -1 : -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: m.text }));
+      const messages = [{ role: 'system', content: coachSystem(tc.c, tc.L.personality) + '\n\n' + brief }].concat(hist, [{ role: 'user', content: opening ? '(The player has just opened the Coach tab. Start the conversation.)' : text }]);
       const req = { messages, stream: true, temperature: 0.7, max_tokens: 220 };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
       const chunks = await COACH.engine.chat.completions.create(req);
@@ -6835,10 +6949,14 @@ async function coachSay(text) {
   } catch (e) { entry.text = builtinReply(tc.c, B, text) + '\n(The AI model stopped: ' + String(e.message || e).slice(0, 100) + '. That reply came from the built-in coach.)'; }
   entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   // small models run long: if the reply was cut off mid-sentence, end it at the last full sentence
-  if (entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
+  if (COACH.status === 'ready' && !/^HOMEWORK:/m.test(entry.text) && entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
   const hw = /^HOMEWORK:\s*(.+)$/m.exec(entry.text);
   const s3 = coachState(); s3.chat[s3.chat.length - 1] = entry;
-  if (hw) s3.notebook.homework.push({ text: hw[1].trim(), at: Date.now(), done: false });
+  if (hw) {
+    const R = ensureReport(), foc = B.focus || (s3.player && s3.player.focus), sk = R && foc ? R.SW.all.find(x => x.key === foc.key) : null;
+    s3.notebook.homework.push({ text: hw[1].trim(), at: Date.now(), done: false, type: hwType(hw[1]), area: foc ? foc.key : null, areaLabel: foc ? foc.label : null, base: sk ? sk.score : null, baseN: R ? R.A.n : 0 });
+  }
+  if (opening) s3.pending = null;
   saveCoach(s3); COACH.busy = false; renderCoachLog();
 }
 
@@ -6853,6 +6971,15 @@ function renderCoachLog() {
   log.scrollTop = log.scrollHeight;
   const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
 }
+function readHTML(s, c) {
+  const P = s.player; if (!P) return '';
+  const bar = (label, v, lo, hi, signed) => '<div class="gauge"><span>' + label + '</span><div class="gt"><i style="' + (signed ? 'left:50%;width:' + Math.abs(v) * 50 + '%;' + (v < 0 ? 'transform:translateX(-100%);' : '') : 'width:' + Math.round(v * 100) + '%;') + '"></i></div><span class="gv">' + (signed ? (v > 0.15 ? hi : v < -0.15 ? lo : 'steady') : v >= 0.6 ? hi : v <= 0.3 ? lo : 'middling') + '</span></div>';
+  const works = Object.entries(s.works || {}).filter(([, w]) => w.tried);
+  return '<details class="card" style="margin:10px 0"><summary>How ' + esc(c.name) + ' reads you right now</summary><p class="note">The Analyst\'s running read, updated after every analysis and conversation. ' + esc(c.name) + ' sees it before every reply.</p>' +
+    bar('Confidence', P.confidence, 'low', 'high') + bar('Tilt', P.tilt, 'calm', 'tilted') + bar('Fatigue', P.fatigue, 'fresh', 'tired') + bar('Momentum', P.momentum, 'sliding', 'rising', true) +
+    '<p class="note">' + (P.streak ? 'Current streak: ' + (P.streak > 0 ? P.streak + ' wins' : -P.streak + ' losses') + '. ' : '') + 'Last session: ' + P.sessionGames + ' games' + (P.lateGames ? ', ' + P.lateGames + ' after midnight' : '') + '.' + (P.followThrough != null ? ' Homework done: ' + Math.round(P.followThrough * 100) + '%.' : '') + (P.focus ? ' Current focus: ' + esc(P.focus.label) + '.' : '') + '</p>' +
+    (works.length ? '<p class="note"><b>What has worked for you:</b> ' + works.map(([k, w]) => esc(k) + ' homework ' + w.improved + ' of ' + w.tried + ' improved the skill it targeted').join('; ') + '.</p>' : '<p class="note">After 10 more analysed games, each piece of homework is checked against the skill it targeted, so ' + esc(c.name) + ' learns which kinds of work help you.</p>') + '</details>';
+}
 function renderCoach() {
   const body = $('#coachBody'); if (!body) return;
   const tc = theCoach(), s = coachState();
@@ -6864,6 +6991,7 @@ function renderCoach() {
     '<div class="card"><p class="note"><b>Status:</b> ' + esc(status) + ' <span id="coachStatus">' + esc(COACH.msg || '') + '</span></p>' +
     (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">Pick for this device (recommended)</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
     '</div>' +
+    readHTML(s, c) +
     '<div id="coachLog" class="chat"></div>' +
     '<div class="chips">' + ['What should I work on next?', 'Why do I keep losing?', 'Go over my last loss', 'I\'m on tilt', 'How are my openings?', 'My goal is '].map(q => '<button type="button" class="alt chip">' + esc(q) + '</button>').join('') + '</div>' +
     '<div class="row"><textarea id="coachIn" rows="2" placeholder="Ask ' + esc(c.name) + ' anything: a position, a habit, how you feel about your chess…" style="flex:1"></textarea><button type="button" class="go" id="coachSend">Send</button></div>' +
@@ -6873,6 +7001,8 @@ function renderCoach() {
     '<button type="button" class="alt" id="coachForget">Clear the notebook and chat</button></details>' +
     '<p class="note" style="padding-bottom:24px">The AI only does the talking. Every fact about your games comes from Stockfish and your analysis, which the Analyst briefs it with. Small models still make mistakes in wording: if something sounds off, check it on the board. Models: Qwen3 (Apache 2.0) and Llama 3.2 (Built with Llama), run by WebLLM.</p></div>';
   renderCoachLog();
+  if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
+  coachBadge();
   const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);
   const bi = $('#coachBuiltin'); if (bi) bi.onclick = () => { COACH.status = 'builtin'; COACH.msg = ''; renderCoach(); };
   const send = () => { const v = $('#coachIn').value.trim(); if (!v) return; $('#coachIn').value = ''; if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(v); };

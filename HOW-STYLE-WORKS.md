@@ -87,6 +87,10 @@ The Coach tab pairs two parts, like the Director and the alien in Alien: Isolati
 - **The Analyst** (`analystBrief`) is plain code. For every message it writes a private brief from the report, recent games and the coaching notebook: facts with numbers, plus directions (follow up on homework; keep it light after a losing run; show a board for the position being discussed). It also saves goals, struggles and available time the player mentions.
 - **The Coach** is the row's character from `coaches.js`, voiced by a small open language model running in the browser (WebLLM over WebGPU): free, no key, nothing leaves the device. Phones get Llama 3.2 1B or Qwen3 1.7B; laptops and desktops get Qwen3 1.7B or 4B (8B on request). If a model does not fit, the next smaller one is tried. Without WebGPU, the built-in coach phrases the same brief with templates.
 - The model only talks: every fact about the player's games comes from the brief. Homework it sets (`HOMEWORK:` lines) goes into the notebook.
+- **Running read** (`playerRead`): confidence, tilt, fatigue and momentum (plus streak, session length, late-night games, homework follow-through, current focus), updated after every analysis (`analystTick`, called from `buildReport`) and every conversation. Shown on the Coach tab as "How [coach] reads you right now".
+- **Check-ins**: when new games appear since the last conversation, the Analyst decides whether the coach opens the next conversation itself (losing or winning streaks, late-night sessions, homework results, a long absence). A dot on the Coach tab marks a waiting check-in.
+- **Reply plans** (`replyPlan`): the Analyst decides the shape of each reply (e.g. acknowledge → one fix → one question when tilted); the model fills in the words.
+- **What works**: each homework records the skill it targets and that skill's score; after 10 more analysed games it is judged improved / same / worse, and results are tallied by kind (review, drill, opening, mindset, practice). The coach is told which kinds have worked for this player.
 
 ## The 16 rows and their players
 

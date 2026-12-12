@@ -501,6 +501,7 @@ function buildReport() {
   REPORT = { A, M, SW, ST, PF, CA, SP, list, user: s.user, floor: s.floor, classes: s.classes };
   REPORT_DIRTY = false; LESSONS = null;
   REPORT.layer = assignLayer(REPORT);
+  if (typeof analystTick === 'function') { try { analystTick(REPORT); } catch (e) { console.warn('analyst', e); } }
   return REPORT;
 }
 function ensureReport() { if (REPORT_DIRTY || !REPORT) buildReport(); return REPORT; }
