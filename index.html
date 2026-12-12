@@ -54,7 +54,7 @@ nav.tabs a{display:flex;flex-direction:column;align-items:center;justify-content
 nav.tabs a svg{width:22px;height:22px}
 nav.tabs a.on{color:var(--ink)}nav.tabs a.on svg{color:var(--accent)}
 </style>
-<header class="top"><div class="wrap"><b>Chess Lens</b><span class="eng" id="engState">Engine: loading…</span></div></header>
+<header class="top"><div class="wrap"><b>Chess Lens</b><span class="eng" id="engState">Engine: starting…</span></div></header>
 <nav class="tabs" aria-label="Sections">
   <a href="#analyse" data-v="analyse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Analyse</a>
   <a href="#report" data-v="report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Report</a>
@@ -119,7 +119,7 @@ nav.tabs a.on{color:var(--ink)}nav.tabs a.on svg{color:var(--accent)}
     </div>
     <div class="card" style="margin-top:18px">
       <h3>About the engine</h3>
-      <p class="note">Your moves are graded by <b>Stockfish 19</b> (lite network, running on your phone) against the objective best move. On top of the engine sits a swappable <b>style layer</b>, one for each of Chess.com's 16 personalities, each modelled on a master. When several moves are nearly equal, the layer picks the one that master's kind of player would choose. The default is <b>The Magician</b> (Tal): Firouzja-style forcing play in sharp positions, a Karpov squeeze in quiet ones. Change layers or take the chess personality test in the Style tab. "Peers" are your opponents in the same games, so the comparison is always with players of your rating. Mittens was never released and Komodo Dragon 3 can't run in a browser; Stockfish is the stronger engine anyway. Stockfish is free software (GPLv3) by the Stockfish developers; the browser build is by Nathan Rugg and loads from jsDelivr, checked against the official file's fingerprint.</p>
+      <p class="note">Your moves are graded by plain <b>Stockfish 19</b> (lite network, running on your phone) against the objective best move; nothing is tuned during analysis. Afterwards, Chess Lens reads your style and <b>assigns you a style layer</b>: one of 16, one per Chess.com personality, each modelled on a master (the Magician, for example, is Tal, with Firouzja-style forcing play in sharp positions and a Karpov squeeze in quiet ones). The layer adds a second opinion in lessons and game review: which of several equally good moves your master would choose. "Peers" are your opponents in the same games, so the comparison is always with players of your rating. Mittens was never released and Komodo Dragon 3 can't run in a browser; Stockfish is the stronger engine anyway. Stockfish is free software (GPLv3) by the Stockfish developers; the browser build is by Nathan Rugg.</p>
       <div class="row"><button type="button" id="clearBtn">Clear saved analyses</button></div>
     </div>
   </div>
@@ -169,6 +169,7 @@ svg text{fill:var(--ink)}
 .axis .me.t{background:var(--you)}.axis .me.lay{width:14px;height:14px;top:0;border-width:2px;background:var(--ink)}
 .layers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}.lay{background:var(--card);border-radius:16px;padding:14px;border:2px solid transparent}.lay.on{border-color:var(--accent)}
 .plan{margin:6px 0;padding-left:18px;font-size:14px}.plan li{margin:4px 0}
+.laycard{display:grid;gap:2px;margin-top:16px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.12);color:var(--fieldInk);text-decoration:none;border:1px solid rgba(255,255,255,.25)}.laycard b{font-family:Outfit,sans-serif;font-size:24px}.laycard span{font-size:14px}
 </style>
 <section class="view" id="v-style"><div id="styleBody"><div class="wrap empty">Your style profile appears after the first analysis.</div></div></section>
 
@@ -5102,8 +5103,52 @@ const STORE = new Map(); // key -> analysed game record
 
 /* ---------------- style layers ---------------- */
 let LAYERS_READY = null, TESTSET = [];
-function activeLayer() { return LS.get('layer', 'magician'); }
-function setLayer(id) { LS.set('layer', id); LESSONS = null; const el = $('#engState'); if (el && Engine.state.status === 'ready') el.textContent = 'Stockfish 19 · ' + C.layerFor(id).name + ' layer'; }
+// The layer is never chosen up front: it is assigned after an analysis (and refined by the personality test),
+// and the player is told which one and why. A manual override exists but is tucked away.
+function layerState() { return LS.get('layerState', null); }
+function activeLayer() { const st = layerState(); return st ? st.id : null; }
+function currentLayer() { const id = activeLayer(); return id ? C.layerFor(id) : null; }
+const AXKEYS = ['attacking', 'emotional', 'intuitive', 'studious'];
+const clamp1 = x => Math.max(-1, Math.min(1, x));
+function gameAxes(R) {
+  const a = Object.fromEntries(AXKEYS.map(k => [k, ((R.ST.axes[k] == null ? 50 : R.ST.axes[k]) - 50) / 50]));
+  const ca = R.CA ? Object.fromEntries(R.CA.all.map(x => [x.key, x.score])) : {};
+  const tilt = Math.max(0, ca.afterOwnError || 0) + 0.8 * Math.max(0, ca.afterLoss || 0) + 0.5 * Math.max(0, ca.losing || 0) + 0.5 * Math.max(0, ca.afterOppBlunder || 0);
+  a.emotional = clamp1(a.emotional + 0.25 * Math.min(2, tilt) - (tilt === 0 ? 0.1 : 0));
+  const Y = R.M.you, P = R.M.peers;
+  const prep = Y.opening != null && P.opening != null ? Math.max(-2, Math.min(2, (Y.opening - P.opening) / 4)) : 0;
+  a.studious = clamp1(a.studious + 0.15 * prep + 0.075 * (R.ST.ind.repertoire || 0));
+  return a;
+}
+function whyLayer(p, ax, R) {
+  const out = [];
+  const M = R && R.M;
+  if (ax.attacking > 0.15) out.push('Your games lean attacking' + (M ? ': ' + Math.round(M.you.forcing * 100) + '% of your moves are checks or captures (peers ' + Math.round(M.peers.forcing * 100) + '%)' : '') + '.');
+  else if (ax.attacking < -0.15) out.push('Your games lean positional: fewer forcing moves, more of your strength in quiet positions.');
+  if (ax.emotional > 0.15) out.push('Your level swings with momentum: mistakes cluster after setbacks, and you like unbalanced positions.');
+  else if (ax.emotional < -0.15) out.push('You stay calm: your level holds after mistakes and losses.');
+  if (ax.intuitive > 0.15) out.push('You decide quickly, and your fast moves hold up.');
+  else if (ax.intuitive < -0.15) out.push('You do your best work when you take time to calculate.');
+  if (ax.studious > 0.15) out.push('You play principled, prepared chess: solid openings and a steady repertoire.');
+  else if (ax.studious < -0.15) out.push('You play a looser, trickier game: practical chances over principle.');
+  if (!out.length) out.push('Your profile is balanced, so the closest personality wins by a small margin.');
+  return out;
+}
+function assignLayer(R) {
+  const prev = layerState();
+  if (prev && prev.mode === 'manual') return prev;
+  const g = R ? gameAxes(R) : null; const test = LS.get('testResult', null);
+  if (!g && !test) return prev;
+  const ax = {};
+  for (const k of AXKEYS) ax[k] = g && test ? 0.6 * g[k] + 0.4 * test.axes[k] : g ? g[k] : test.axes[k];
+  const ranked = nearestPersonality(ax);
+  const top = ranked[0];
+  const st = { id: top.p.id, mode: 'auto', from: g && test ? 'games+test' : g ? 'games' : 'test', sim: Math.round(100 * Math.max(0, 1 - top.d / 3.2)), next: ranked.slice(1, 3).map(x => x.p.name), n: R ? R.A.n : 0, ax, why: whyLayer(top.p, ax, R), at: Date.now(), seen: !!(prev && prev.id === top.p.id && prev.seen) };
+  LS.set('layerState', st); LESSONS = null; Engine.refreshLabel();
+  return st;
+}
+function setLayerManual(id) { const prev = layerState() || {}; LS.set('layerState', Object.assign({}, prev, { id, mode: 'manual', seen: true, at: Date.now() })); LESSONS = null; Engine.refreshLabel(); }
+function setLayerAuto() { const prev = layerState(); if (prev) LS.set('layerState', Object.assign({}, prev, { mode: 'auto' })); REPORT_DIRTY = true; assignLayer(ensureReport()); }
 async function loadLayers() {
   if (LAYERS_READY) return LAYERS_READY;
   LAYERS_READY = (async () => {
@@ -5178,59 +5223,96 @@ function promote(color, cb) {
 }
 
 /* ---------------- engine ---------------- */
+// Stockfish 19 lite. Tried in order: this site's own copy (WebAssembly), jsDelivr's copy (WebAssembly, checked
+// against the official file's SHA-256), then the pure-JavaScript build (slow, for devices that can't run WebAssembly).
+// The real error from each attempt is kept, and a failed start can be retried.
 const Engine = (() => {
   let w = null, ready = null, listeners = [], q = Promise.resolve();
-  const state = { status: 'loading', err: '' };
-  function setState(s, e) { state.status = s; state.err = e || ''; const el = $('#engState'); if (el) el.textContent = s === 'ready' ? 'Stockfish 19 · ' + C.layerFor(LS.get('layer', 'magician')).name + ' layer' : s === 'loading' ? 'Engine: loading…' : 'Engine unavailable (check your connection)'; }
-  function once(pred, ms) {
-    return new Promise((res, rej) => {
-      const f = l => { if (pred(l)) { listeners = listeners.filter(x => x !== f); clearTimeout(t); res(l); } };
-      const t = ms ? setTimeout(() => { listeners = listeners.filter(x => x !== f); rej(new Error('timeout')); }, ms) : null;
-      listeners.push(f);
-    });
-  }
-  // Stockfish 19 lite from jsDelivr: the official engine script, plus the official .wasm wrapped as a script
-  // (the page may load scripts but not fetch files from other hosts). The wasm is checked against the
-  // SHA-256 of the official stockfish@19.0.1 build before it is compiled.
+  const state = { status: 'idle', err: '', kind: null, slow: false, log: [], stage: '' };
   const SF_JS = 'https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/stockfish-19-lite-single.js';
   const SF_WASM_JS = 'https://cdn.jsdelivr.net/npm/stockfish-19-lite-wasm@19.0.1/stockfish-19-lite-single.wasm.js';
   const SF_SHA = 'ee4f115bdb2d32cadf96cada104a05b5ec257d7ad6f57582190b49bc71f096de';
-  function workerURL() {
+  const SF_ASM = 'https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/stockfish-19-asm.js';
+  function cdnWasmURL() {
     const src = 'const q=[];self.onmessage=e=>q.push(e.data);(async()=>{try{' +
-      'importScripts(' + JSON.stringify(SF_WASM_JS) + ');' +
-      'const W=self.STOCKFISH_19_LITE_SINGLE_WASM;const bin=atob(W.base64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);' +
-      'const d=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));const hex=Array.from(d,x=>x.toString(16).padStart(2,"0")).join("");' +
-      'if(hex!==' + JSON.stringify(SF_SHA) + '){postMessage("engine-error checksum mismatch");return;}' +
+      'postMessage("engine-stage downloading");importScripts(' + JSON.stringify(SF_WASM_JS) + ');' +
+      'postMessage("engine-stage checking");const W=self.STOCKFISH_19_LITE_SINGLE_WASM;const bin=atob(W.base64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);' +
+      'if(self.crypto&&crypto.subtle){const d=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));const hex=Array.from(d,x=>x.toString(16).padStart(2,"0")).join("");' +
+      'if(hex!==' + JSON.stringify(SF_SHA) + '){postMessage("engine-error checksum mismatch");return;}}' +
       'delete self.STOCKFISH_19_LITE_SINGLE_WASM;' +
       'self.fetch=()=>Promise.resolve(new Response(bytes,{status:200,headers:{"Content-Type":"application/wasm"}}));' +
-      'self.onmessage=null;importScripts(' + JSON.stringify(SF_JS) + ');' +
+      'postMessage("engine-stage starting");self.onmessage=null;importScripts(' + JSON.stringify(SF_JS) + ');' +
       'for(const m of q)self.onmessage({data:m});' +
       '}catch(err){postMessage("engine-error "+(err&&err.message||err));}})();';
     return URL.createObjectURL(new Blob([src], { type: 'text/javascript' })) + '#sf.wasm';
   }
+  function importURL(url) { return URL.createObjectURL(new Blob(['postMessage("engine-stage downloading");importScripts(' + JSON.stringify(url) + ');'], { type: 'text/javascript' })); }
+  const ATTEMPTS = [
+    { id: 'site', label: 'engine on this site', make: () => new Worker('engine/sf19-lite.js'), ms: 60000 },
+    { id: 'cdn', label: 'engine from jsDelivr', make: () => new Worker(cdnWasmURL()), ms: 60000 },
+    { id: 'site-js', label: 'compatibility engine on this site', make: () => new Worker('engine/sf19-asm.js'), ms: 90000, slow: true },
+    { id: 'cdn-js', label: 'compatibility engine from jsDelivr', make: () => new Worker(importURL(SF_ASM)), ms: 90000, slow: true }
+  ];
+  function label() {
+    const L = typeof currentLayer === 'function' ? currentLayer() : null;
+    return state.status === 'ready' ? 'Stockfish 19' + (state.slow ? ' (compatibility mode)' : '') + (L ? ' · ' + L.name + ' layer' : '') : state.status === 'loading' ? 'Engine: starting…' : state.status === 'error' ? 'Engine unavailable' : 'Engine: idle';
+  }
+  function setState(s, e) { state.status = s; if (e != null) state.err = e; const el = $('#engState'); if (el) el.textContent = label(); }
+  function tryOne(a) {
+    return new Promise((res, rej) => {
+      let wk = null, done = false, timer = null, stage = 'loading';
+      const fail = msg => { if (done) return; done = true; clearTimeout(timer); try { wk && wk.terminate(); } catch (e) {} rej(new Error(msg)); };
+      try { wk = a.make(); } catch (e) { fail('could not create a worker: ' + (e && e.message || e)); return; }
+      wk.onmessage = ev => {
+        const l = typeof ev.data === 'string' ? ev.data : '';
+        if (l.startsWith('engine-stage ')) { stage = l.slice(13); state.stage = a.label + ': ' + stage; return; }
+        if (l.startsWith('engine-error')) { fail(l.slice(13) + ' (while ' + stage + ')'); return; }
+        if (l === 'uciok') { stage = 'handshake'; wk.postMessage('setoption name Hash value 32'); wk.postMessage('isready'); }
+        else if (l === 'readyok' && !done) { done = true; clearTimeout(timer); res(wk); }
+      };
+      wk.onerror = e => { if (e && e.preventDefault) e.preventDefault(); fail((e && e.message ? e.message : 'the engine file failed to load') + ' (while ' + stage + ')'); };
+      timer = setTimeout(() => fail('no answer after ' + Math.round(a.ms / 1000) + 's (stuck while ' + stage + ')'), a.ms);
+      try { wk.postMessage('uci'); } catch (e) { fail(String(e)); }
+    });
+  }
   function start() {
     if (ready) return ready;
-    ready = new Promise((res, rej) => {
-      try { w = new Worker(workerURL()); } catch (e) { setState('error', String(e)); rej(e); return; }
-      w.onmessage = ev => { const l = typeof ev.data === 'string' ? ev.data : ''; if (l.startsWith('engine-error')) { setState('error', l.slice(13)); rej(new Error(l)); return; } if (l) for (const f of [...listeners]) f(l); };
-      w.onerror = e => { setState('error', e.message || 'worker error'); rej(e); };
-      once(l => l === 'uciok', 45000).then(() => { w.postMessage('setoption name Hash value 32'); w.postMessage('isready'); return once(l => l === 'readyok', 20000); })
-        .then(() => { setState('ready'); res(); }).catch(e => { setState('error', String(e)); rej(e); });
-      w.postMessage('uci');
-    });
+    ready = (async () => {
+      setState('loading', ''); state.log = [];
+      for (const a of ATTEMPTS) {
+        state.stage = a.label;
+        try {
+          const wk = await tryOne(a);
+          w = wk; state.kind = a.id; state.slow = !!a.slow; listeners = [];
+          w.onmessage = ev => { const l = typeof ev.data === 'string' ? ev.data : ''; if (l) for (const f of [...listeners]) f(l); };
+          w.onerror = e => { if (e && e.preventDefault) e.preventDefault(); crashed('engine crashed: ' + (e && e.message || 'unknown error')); };
+          setState('ready', '');
+          return;
+        } catch (e) { state.log.push(a.label + ': ' + e.message); }
+      }
+      const msg = state.log.join(' | ');
+      setState('error', msg);
+      throw new Error(msg);
+    })();
+    ready.catch(() => { ready = null; });
     return ready;
   }
+  function crashed(msg) { try { w && w.terminate(); } catch (e) {} w = null; ready = null; setState('error', msg); for (const f of [...listeners]) f('__crash__'); }
+  function restart() { try { w && w.terminate(); } catch (e) {} w = null; ready = null; listeners = []; q = Promise.resolve(); return start(); }
   function analyse(fen, o) {
     o = o || {};
-    const job = () => new Promise(res => {
+    const job = () => new Promise((res, rej) => {
       const lines = {};
+      const limit = o.movetime ? o.movetime + 15000 : Math.max(30000, (o.depth || 12) * (state.slow ? 12000 : 4000));
+      const timer = setTimeout(() => { listeners = listeners.filter(x => x !== f); try { w.postMessage('stop'); } catch (e) {} rej(new Error('search timed out')); }, limit);
       const f = l => {
+        if (l === '__crash__') { clearTimeout(timer); listeners = listeners.filter(x => x !== f); rej(new Error(state.err)); return; }
         if (l.startsWith('info') && l.includes(' pv ')) {
           const mp = +((/ multipv (\d+)/.exec(l) || [0, 1])[1]);
           const sc = / score (cp|mate) (-?\d+)/.exec(l);
           if (sc && !/ (lower|upper)bound/.test(l)) lines[mp] = { multipv: mp, depth: +(/ depth (\d+)/.exec(l) || [0, 0])[1], cp: sc[1] === 'cp' ? +sc[2] : null, mate: sc[1] === 'mate' ? +sc[2] : null, pv: l.split(' pv ')[1].trim().split(' ') };
         } else if (l.startsWith('bestmove')) {
-          listeners = listeners.filter(x => x !== f);
+          clearTimeout(timer); listeners = listeners.filter(x => x !== f);
           const out = Object.values(lines).sort((a, b) => a.multipv - b.multipv);
           const bm = l.split(' ')[1];
           if (!out.length && bm && bm !== '(none)') out.push({ multipv: 1, cp: 0, mate: null, pv: [bm] });
@@ -5238,16 +5320,17 @@ const Engine = (() => {
         }
       };
       listeners.push(f);
+      const d = state.slow ? Math.min(o.depth || 12, 10) : (o.depth || 12);
       w.postMessage('setoption name MultiPV value ' + (o.multipv || 1));
       w.postMessage('position fen ' + fen);
-      w.postMessage(o.movetime ? 'go movetime ' + o.movetime : 'go depth ' + (o.depth || 12));
+      w.postMessage(o.movetime ? 'go movetime ' + o.movetime : 'go depth ' + d);
     });
     const p = q.then(() => start()).then(job);
     q = p.catch(() => {});
     return p;
   }
-  function newGame() { const p = q.then(() => start()).then(() => { w.postMessage('ucinewgame'); w.postMessage('isready'); return once(l => l === 'readyok', 20000); }); q = p.catch(() => {}); return p; }
-  return { start, analyse, newGame, state };
+  function newGame() { const p = q.then(() => start()).then(() => new Promise(res => { const f = l => { if (l === 'readyok' || l === '__crash__') { listeners = listeners.filter(x => x !== f); res(); } }; listeners.push(f); w.postMessage('ucinewgame'); w.postMessage('isready'); setTimeout(() => { listeners = listeners.filter(x => x !== f); res(); }, 15000); })); q = p.catch(() => {}); return p; }
+  return { start, restart, analyse, newGame, state, refreshLabel: () => setState(state.status) };
 })();
 
 /* ---------------- games: parsing & fetching ---------------- */
@@ -5353,6 +5436,7 @@ function storedFor(user, id, depth) {
   return best;
 }
 async function runAnalysis(user, games, depth) {
+  if (RUN.active) return;
   RUN.active = true; RUN.paused = false; RUN.stop = false; keepAwake(true);
   $('#progCard').hidden = false; $('#pauseBtn').textContent = 'Pause';
   const todo = games.filter(g => !storedFor(user, g.id, depth));
@@ -5368,7 +5452,17 @@ async function runAnalysis(user, games, depth) {
     $('#progText').textContent = txt || ((games.length - todo.length) + ' already analysed on this device · ' + done + ' new games done');
   };
   if (!todo.length) { upd('All ' + games.length + ' games were already analysed at this depth.'); }
-  try { await Engine.start(); } catch (e) { $('#progText').textContent = 'The engine could not start on this device (' + Engine.state.err + ').'; RUN.active = false; return; }
+  $('#progTitle').textContent = 'Starting the engine';
+  const est = setInterval(() => { $('#progText').textContent = 'Starting Stockfish (the first time it downloads about 2 MB)… ' + (Engine.state.stage || ''); }, 500);
+  try { await Engine.start(); } catch (e) {
+    clearInterval(est); RUN.active = false; keepAwake(false);
+    $('#progTitle').textContent = 'The engine could not start';
+    $('#progText').innerHTML = 'Details: ' + esc(Engine.state.err) + '<br><button type="button" class="go" id="engRetry" style="margin-top:10px">Try again</button>';
+    $('#engRetry').onclick = () => { $('#progText').textContent = 'Retrying…'; runAnalysis(user, games, depth); };
+    return;
+  }
+  clearInterval(est);
+  if (Engine.state.slow) depth = Math.min(depth, 10);
   for (const g of todo) {
     gi++;
     if (RUN.stop) break;
@@ -5381,7 +5475,13 @@ async function runAnalysis(user, games, depth) {
       if (RUN.stop) break;
       const c = C.load(fens[i]); const term = C.terminalOf(c);
       if (term) { evals.push({ terminal: term }); posDone++; continue; }
-      const r = await Engine.analyse(fens[i], { depth, multipv: 2 });
+      let r;
+      try { r = await Engine.analyse(fens[i], { depth, multipv: 2 }); }
+      catch (err) {
+        $('#progText').textContent = 'The engine stopped (' + err.message + '). Restarting it…';
+        try { await Engine.restart(); await Engine.newGame(); r = await Engine.analyse(fens[i], { depth, multipv: 2 }); }
+        catch (err2) { RUN.active = false; keepAwake(false); $('#progTitle').textContent = 'The engine stopped'; $('#progText').innerHTML = 'Details: ' + esc(err2.message) + '. Finished games are saved. <button type="button" class="go" id="engRetry">Continue</button>'; $('#engRetry').onclick = () => runAnalysis(user, games, depth); return; }
+      }
       const l1 = r.lines[0] || { cp: 0, pv: [r.bestmove] }, l2 = r.lines[1];
       evals.push({ cp: l1.cp, mate: l1.mate, best: l1.pv[0], pv: l1.pv.slice(0, 8), cp2: l2 ? l2.cp : null, mate2: l2 ? l2.mate : null, best2: l2 ? l2.pv[0] : null });
       posDone++;
@@ -5397,8 +5497,9 @@ async function runAnalysis(user, games, depth) {
   RUN.active = false; keepAwake(false);
   $('#progTitle').textContent = RUN.stop ? 'Stopped' : 'Done';
   $('#progBar').style.width = '100%'; $('#progEta').textContent = '';
-  $('#progText').textContent = done + ' new games analysed. Opening your report…';
   REPORT_DIRTY = true; savedNote();
+  const Rr = ensureReport(); const lay = currentLayer();
+  $('#progText').textContent = done + ' new games analysed.' + (lay ? ' Your engine layer: ' + lay.name + ' (' + lay.gm + ').' : '') + ' Opening your report…';
   setTimeout(() => { location.hash = 'report'; }, 700);
 }
 function liveSummary(user) {
@@ -5433,6 +5534,7 @@ function buildReport() {
   const CA = C.mistakeCauses(list.map(r => ({ meta: r.meta, recs: r.recs })));
   REPORT = { A, M, SW, ST, PF, CA, list, user: s.user, floor: s.floor, classes: s.classes };
   REPORT_DIRTY = false; LESSONS = null;
+  REPORT.layer = assignLayer(REPORT);
   return REPORT;
 }
 function ensureReport() { if (REPORT_DIRTY || !REPORT) buildReport(); return REPORT; }
@@ -5470,6 +5572,7 @@ function renderReport() {
     '<div class="kpi"><div class="v">' + pct(Y.tactics) + '</div><div class="l">Winning shots found (peers ' + pct(P.tactics) + ')</div></div>' +
     '<div class="kpi"><div class="v">' + f1(Y.blunders) + '</div><div class="l">Blunders per 100 moves (peers ' + f1(P.blunders) + ')</div></div>' +
     '<div class="kpi"><div class="v">' + Math.round((A.results.win + A.results.draw / 2) / A.n * 100) + '%</div><div class="l">Score · ' + A.results.win + 'W ' + A.results.draw + 'D ' + A.results.loss + 'L</div></div></div>' +
+    (R.layer ? '<a href="#style" class="laycard"><span class="note" style="color:inherit;opacity:.85">' + (R.layer.seen ? 'Your engine layer' : 'New: your engine layer, assigned from ' + (R.layer.from === 'games+test' ? 'your games and personality test' : R.layer.from === 'test' ? 'your personality test' : 'your games')) + '</span><b>' + esc(C.layerFor(R.layer.id).name) + '</b><span>Modelled on ' + esc(C.layerFor(R.layer.id).gm) + '. ' + esc(R.layer.why[0] || '') + ' See why →</span></a>' : '') +
     '<form class="row" id="floorForm" style="margin-top:16px"><label style="display:flex;gap:8px;align-items:center;font-size:14px">Only games where I was rated at least <input id="floorIn" type="number" inputmode="numeric" value="' + R.floor + '" style="width:110px"></label><button class="go" type="submit">Update</button></form></div></div>';
   // strengths & weaknesses
   h += '<div class="sec"><div class="wrap"><h2>Strengths and weaknesses</h2><p class="lead">Each one compares you with your opponents in the same games, so the baseline is always players of your rating.</p><div class="grid2">' +
@@ -5554,40 +5657,45 @@ function planHTML(pn) {
 }
 function renderStyle() {
   const R = ensureReport(); const body = $('#styleBody');
-  const L = C.layerFor(activeLayer());
+  const st = layerState(); const L = currentLayer();
   const test = LS.get('testResult', null);
+  if (st && !st.seen) LS.set('layerState', Object.assign({}, st, { seen: true }));
   let h = '';
-  // 1. active layer + ideal
-  h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">Engine layer in use</div><h1 style="margin:.1em 0">' + esc(L.name) + '</h1><p style="opacity:.95;max-width:60ch">' + esc(L.personality.blurb) + ' Modelled on <b>' + esc(L.gm) + '</b>' + (L.personality.gmSrc === 'chesscom' ? ' (Chess.com\'s own match)' : '') + '.' + (L.modes ? ' In sharp positions it switches to <b>Firouzja mode</b>; in quiet positions with an edge, to a <b>Karpov squeeze</b>.' : '') + '</p>' +
-    (L.fit ? '<p class="note" style="color:var(--fieldInk);opacity:.85">Tuned on ' + L.fit.n + ' real decisions by ' + esc(L.fit.from) + ' where several moves were near-equal. On style alone it predicts which one ' + esc(L.fit.from) + ' chose ' + Math.round(L.fit.styleHit * 100) + '% of the time (chance: ' + Math.round(L.fit.chance * 100) + '%).</p>' : '<p class="note" style="color:var(--fieldInk);opacity:.85">Hand-tuned from the personality\'s description (no game collection for ' + esc(L.gm) + ' in the library).</p>') +
-    '<p class="note" style="color:var(--fieldInk);opacity:.85">A layer only chooses between moves the engine rates as nearly equal. Your own moves are always graded against the objective best.</p></div>' +
-    '<div><h3 style="color:var(--fieldInk)">How you compare</h3><p style="opacity:.9;font-size:14px">White mark: ' + esc(L.name) + '. Orange: your games' + (test ? '. Blue: your personality test' : '') + '.</p>' +
-    AXES.map(([k, l, r]) => { const g = R ? (R.ST.axes[k] - 50) / 50 : null; const t = test ? test.axes[k] : null; const tg = L.personality.ax[AXES.findIndex(a => a[0] === k)]; return '<div class="axis"><div class="ends"><span>' + l + '</span><span>' + r + '</span></div><div class="tr"><i class="mg" style="left:' + ((tg + 1) * 50).toFixed(1) + '%"></i>' + (t != null ? '<i class="me t" style="left:' + ((t + 1) * 50).toFixed(1) + '%"></i>' : '') + (g != null ? '<i class="me" style="left:' + ((g + 1) * 50).toFixed(1) + '%"></i>' : '') + '</div></div>'; }).join('') + '</div></div></div>';
+  // 1. the assigned layer, and why
+  if (L) {
+    h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">' + (st.mode === 'manual' ? 'Your engine layer (chosen manually)' : 'Your engine layer, assigned from ' + (st.from === 'games+test' ? 'your ' + st.n + ' games and your personality test' : st.from === 'test' ? 'your personality test' : 'your ' + st.n + ' analysed games')) + '</div><h1 style="margin:.1em 0">' + esc(L.name) + '</h1><p style="opacity:.95;max-width:60ch">' + esc(L.personality.blurb) + ' Modelled on <b>' + esc(L.gm) + '</b>' + (L.personality.gmSrc === 'chesscom' ? ' (Chess.com\'s own match)' : '') + '.' + (L.modes ? ' In sharp positions it switches to <b>Firouzja mode</b>; in quiet positions with an edge, to a <b>Karpov squeeze</b>.' : '') + '</p>' +
+      (st.mode !== 'manual' ? '<h3 style="color:var(--fieldInk);margin-top:14px">Why this layer</h3><ul style="margin-top:4px">' + st.why.map(x => '<li>' + esc(x) + '</li>').join('') + '<li>That profile is closest to ' + esc(L.name) + ' (' + st.sim + '% match); next closest: ' + esc(st.next.join(', ')) + '.</li></ul>' : '') +
+      '<p class="note" style="color:var(--fieldInk);opacity:.85">What it does: your games are always graded by plain Stockfish. The layer only adds a second opinion: when several moves are nearly equal, it shows which one ' + esc(L.gm) + '\'s kind of player would choose, in lessons and game review, so you can grow towards that style.</p>' +
+      (L.fit ? '<p class="note" style="color:var(--fieldInk);opacity:.85">Tuned on ' + L.fit.n + ' real decisions by ' + esc(L.fit.from) + ' where several moves were near-equal; on style alone it predicts which one ' + esc(L.fit.from) + ' chose ' + Math.round(L.fit.styleHit * 100) + '% of the time (chance: ' + Math.round(L.fit.chance * 100) + '%).</p>' : '<p class="note" style="color:var(--fieldInk);opacity:.85">Hand-tuned from the personality\'s description (no game collection for ' + esc(L.gm) + ' in the library).</p>') + '</div>' +
+      '<div><h3 style="color:var(--fieldInk)">Your profile</h3><p style="opacity:.9;font-size:14px">Orange: you' + (st.from === 'games+test' ? ' (games and test combined)' : '') + '. White mark: ' + esc(L.name) + '.</p>' +
+      AXES.map(([k, l, r], i) => '<div class="axis"><div class="ends"><span>' + l + '</span><span>' + r + '</span></div><div class="tr"><i class="mg" style="left:' + ((L.personality.ax[i] + 1) * 50).toFixed(1) + '%"></i>' + (st.ax ? '<i class="me" style="left:' + ((st.ax[k] + 1) * 50).toFixed(1) + '%"></i>' : '') + '</div></div>').join('') + '</div></div></div>';
+  } else {
+    h += '<div class="styleHero"><div class="wrap"><div><div class="note" style="color:var(--fieldInk);opacity:.85">Engine layer</div><h1 style="margin:.1em 0">Assigned after your first analysis</h1><p style="opacity:.95;max-width:60ch">Your games are graded by plain Stockfish. Once they are analysed, Chess Lens reads your style and assigns you one of 16 layers (one per Chess.com personality, each modelled on a master). It then shows you which master\'s kind of move you would grow towards in lessons and game review. The personality test below refines it.</p><a href="#analyse" class="laycard" style="max-width:420px"><b>Analyse your games</b><span>The layer appears here when it is done →</span></a></div></div></div>';
+  }
   // 2. personality test
-  h += '<div class="sec"><div class="wrap"><h2>Chess personality test</h2><p class="lead">Not a skill test. You get positions from grandmaster games where several moves are about equally good, and you pick the one you would play. Each choice is broken down into what it aims for, what it allows and prevents, and what it says you value. Your answers place you among Chess.com\'s 16 personalities and the nine styles.</p>';
+  h += '<div class="sec"><div class="wrap"><h2>Chess personality test</h2><p class="lead">Not a skill test. You get positions from grandmaster games where several moves are about equally good, and you pick the one you would play. Each choice is broken down into what it aims for, what it allows and prevents, and what it says you value. The result refines your layer.</p>';
   if (test) {
     const top = C.PERSONALITIES.find(p => p.id === test.top) || C.PERSONALITIES[0];
-    h += '<div class="card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="note">Your result (' + test.n + ' positions, ' + esc(dateStr(test.at)) + ')</div><h2 style="margin:.1em 0">' + esc(top.name) + '</h2><p>' + esc(top.blurb) + ' Exemplar: <b>' + esc(top.gm) + '</b>. Also close: ' + esc(test.next.map(x => x.name + ' (' + x.sim + '%)').join(', ')) + '.</p><p class="note">Style signal: ' + esc(test.styles.slice(0, 3).map(x => x.style + ' ' + x.score).join(' · ') + '. You value most: ' + test.values.slice(0, 3).map(v => C.DIM_LABEL[v].toLowerCase()).join(', ')) + '.</p></div></div>' +
-      '<div class="row"><button type="button" class="alt" data-use="' + esc(top.id) + '">Use the ' + esc(top.name.replace('The ', '')) + ' layer</button><button type="button" id="testGo">Retake the test</button></div>' +
-      (top.id !== L.id ? '<p class="note" style="margin-top:10px">Today you choose like ' + esc(top.name) + '; your engine layer is ' + esc(L.name) + '. ' + esc(gapAdvice(test.axes, L.personality.ax)) + '</p>' : '') + '</div>';
-  } else h += '<button type="button" class="go" id="testGo">Start the test (12 positions, about 10 minutes)</button>';
+    h += '<div class="card"><div class="note">Your last test (' + test.n + ' positions, ' + esc(dateStr(test.at)) + ')</div><h3 style="margin:.2em 0">On its own, the test says: ' + esc(top.name) + '</h3><p class="note">Also close: ' + esc(test.next.map(x => x.name + ' (' + x.sim + '%)').join(', ')) + '. Style signal: ' + esc(test.styles.slice(0, 3).map(x => x.style + ' ' + x.score).join(' · ')) + '. Your choices value most: ' + esc(test.values.slice(0, 3).map(v => C.DIM_LABEL[v].toLowerCase()).join(', ')) + '.</p><button type="button" id="testGo">Retake the test</button></div>';
+  } else h += '<button type="button" class="go" id="testGo">Take the test (12 positions, about 10 minutes)</button>';
   h += '</div></div>';
   // 3. from your games
   if (R) {
     const ST = R.ST, top = ST.primary, sec = ST.secondary, info = C.STYLES[top.style];
-    const near = nearestPersonality(Object.fromEntries(AXES.map(([k]) => [k, (ST.axes[k] - 50) / 50])));
-    h += '<div class="sec"><div class="wrap"><h2>What your games say</h2><div class="grid2"><div><p>' + (ST.forming ? 'No style stands out clearly yet, which the styles thread calls a <b>Young</b> player: a style still forming. Leaning ' : 'Strongest style signal: ') + '<b>' + esc(top.style) + '</b> (' + top.score + '/100), then ' + esc(sec.style) + ' (' + sec.score + '). Closest personality from your games: <b>' + esc(near[0].p.name) + '</b>.</p><p class="note">' + esc(info.plays) + '</p><div class="rank">' + ST.ranked.map((r, i) => '<div class="r' + (i === 0 ? ' top' : '') + '"><span>' + esc(r.style) + '</span><div class="b" style="width:' + r.score + '%"></div><b>' + r.score + '</b></div>').join('') + '</div><p class="note">50 means "like your peers".</p></div>' +
+    h += '<div class="sec"><div class="wrap"><h2>Your playing style</h2><div class="grid2"><div><p>' + (ST.forming ? 'No style stands out clearly yet, which the styles thread calls a <b>Young</b> player: a style still forming. Leaning ' : 'Strongest style signal: ') + '<b>' + esc(top.style) + '</b> (' + top.score + '/100), then ' + esc(sec.style) + ' (' + sec.score + ').</p><p class="note">' + esc(info.plays) + '</p><div class="rank">' + ST.ranked.map((r, i) => '<div class="r' + (i === 0 ? ' top' : '') + '"><span>' + esc(r.style) + '</span><div class="b" style="width:' + r.score + '%"></div><b>' + r.score + '</b></div>').join('') + '</div><p class="note">50 means "like your peers".</p></div>' +
       '<div><h3>How ' + esc(top.style.toLowerCase()) + ' players improve</h3><ul>' + info.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><p class="note">Examples in the styles thread: ' + esc(info.thread.join(', ')) + '. Famous players often described this way: ' + esc(info.who.join(', ')) + '.</p></div></div></div></div>';
-  } else h += '<div class="sec"><div class="wrap"><p class="mute">Analyse games to see the style your games actually show.</p></div></div>';
+  }
   // nine styles, as defined in the styles thread
   h += '<div class="sec"><div class="wrap"><h2>The nine styles</h2><p class="lead">Definitions follow the Chess.com forum thread "Chess styles in depth", in Chess Lens\'s words.</p>' + Object.entries(C.STYLES).map(([k, v]) => '<div class="sty"><h3>' + esc(k) + '</h3><p>' + esc(v.plays) + '</p><p class="note">Thread examples: ' + esc(v.thread.join(', ')) + ' · Famous examples: ' + esc(v.who.join(', ')) + '</p><details><summary>How to improve</summary><ul>' + v.improve.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul></details></div>').join('') + '</div></div>';
-  // 4. layer library
-  h += '<div class="sec"><div class="wrap"><h2>Engine layers</h2><p class="lead">One layer per Chess.com personality, each modelled on a master. Pick the player you want to become; the engine will suggest that player\'s kind of move whenever several moves are equally good.</p><div class="layers">' +
-    C.PERSONALITIES.map(p => { const l = C.layerFor(p.id); return '<div class="lay' + (p.id === L.id ? ' on' : '') + '"><div class="row" style="justify-content:space-between"><h3 style="margin:0">' + esc(p.name) + '</h3>' + (p.id === L.id ? '<span class="tag">In use</span>' : '') + '</div><div class="note">' + esc(p.gm) + (p.gmSrc === 'chesscom' ? ' · Chess.com\'s match' : '') + ' · style: ' + esc(p.style) + '</div><p style="font-size:14px">' + esc(p.blurb) + '</p>' + axisHTML(axObj(p.ax), null, false).replace(/class="me"/g, 'class="me lay"') + '<p class="note">' + (l.fit ? 'Tuned on ' + l.fit.n + ' of ' + esc(l.fit.from) + '\'s decisions' : 'Hand-tuned') + (l.modes ? ' · Firouzja / Karpov modes' : '') + '</p>' + (p.id !== L.id ? '<button type="button" data-use="' + esc(p.id) + '">Use this layer</button>' : '') + '</div>'; }).join('') +
-    '</div><p class="note" style="padding-bottom:24px">Axis positions are Chess Lens\'s reading of each personality\'s description. Masters marked "Chess.com\'s match" are the ones Chess.com names; the rest are Chess Lens\'s picks.</p></div></div>';
+  // 4. the 16 layers (information), with a tucked-away override
+  h += '<div class="sec"><div class="wrap"><h2>All 16 layers</h2><p class="lead">One per Chess.com personality, each modelled on a master. Chess Lens assigns the one that fits you; this list is for reference.</p><div class="layers">' +
+    C.PERSONALITIES.map(p => { const l = C.layerFor(p.id); return '<div class="lay' + (L && p.id === L.id ? ' on' : '') + '"><div class="row" style="justify-content:space-between"><h3 style="margin:0">' + esc(p.name) + '</h3>' + (L && p.id === L.id ? '<span class="tag">Yours</span>' : '') + '</div><div class="note">' + esc(p.gm) + (p.gmSrc === 'chesscom' ? ' · Chess.com\'s match' : '') + ' · style: ' + esc(p.style) + '</div><p style="font-size:14px">' + esc(p.blurb) + '</p>' + axisHTML(axObj(p.ax), null, false).replace(/class="me"/g, 'class="me lay"') + '<p class="note">' + (l.fit ? 'Tuned on ' + l.fit.n + ' of ' + esc(l.fit.from) + '\'s decisions' : 'Hand-tuned') + (l.modes ? ' · Firouzja / Karpov modes' : '') + '</p></div>'; }).join('') +
+    '</div><details style="margin:16px 0 28px"><summary>Override the assigned layer</summary><p class="note">Normally the layer follows your games. Pick one by hand only if you want to train towards a different master.</p><div class="row"><select id="ovrSel" style="max-width:260px">' + C.PERSONALITIES.map(p => '<option value="' + esc(p.id) + '"' + (L && p.id === L.id ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select><button type="button" id="ovrSet">Use it</button>' + (st && st.mode === 'manual' ? '<button type="button" class="alt" id="ovrAuto">Back to automatic</button>' : '') + '</div></details>' +
+    '<p class="note" style="padding-bottom:24px">Axis positions are Chess Lens\'s reading of each personality\'s description. Masters marked "Chess.com\'s match" are the ones Chess.com names; the rest are Chess Lens\'s picks.</p></div></div>';
   body.innerHTML = h;
-  body.querySelectorAll('[data-use]').forEach(b => b.onclick = () => { setLayer(b.dataset.use); renderStyle(); window.scrollTo(0, 0); });
   const tg = $('#testGo'); if (tg) tg.onclick = () => openTest();
+  const os = $('#ovrSet'); if (os) os.onclick = () => { setLayerManual($('#ovrSel').value); renderStyle(); window.scrollTo(0, 0); };
+  const oa = $('#ovrAuto'); if (oa) oa.onclick = () => { setLayerAuto(); renderStyle(); window.scrollTo(0, 0); };
 }
 function gapAdvice(me, ax) {
   const names = [['more attacking', 'more positional'], ['more emotional and risk-taking', 'calmer and safer'], ['more intuitive', 'more calculating'], ['more principled and studious', 'more playful and tricky']];
@@ -5632,17 +5740,18 @@ async function openTest() {
   };
   const finish = () => {
     const res = C.scoreTest(answers); if (!res) { closeOv(); return; }
-    const saved = { at: Date.now(), n: res.n, axes: res.axes, top: res.top.p.id, next: res.ranked.slice(1, 3).map(x => ({ name: x.p.name, sim: x.sim })), styles: res.styleRank, values: res.values.map(v => v[0]) };
-    LS.set('testResult', saved);
-    const top = res.top.p;
-    openOv('Your chess personality', '<div style="padding-top:14px"><div class="note">Closest match (' + res.top.sim + '% similar)</div><h1 style="margin:.1em 0">' + esc(top.name) + '</h1><p>' + esc(top.blurb) + ' Exemplar: <b>' + esc(top.gm) + '</b>. Style: ' + esc(top.style) + '.</p>' +
-      '<div class="card">' + axisHTML(res.axes, axObj(C.layerFor(activeLayer()).personality.ax), false) + '<p class="note">Orange: you. Marker: your current layer (' + esc(C.layerFor(activeLayer()).name) + ').</p></div>' +
+    LS.set('testResult', { at: Date.now(), n: res.n, axes: res.axes, top: res.top.p.id, next: res.ranked.slice(1, 3).map(x => ({ name: x.p.name, sim: x.sim })), styles: res.styleRank, values: res.values.map(v => v[0]) });
+    const before = activeLayer();
+    const stNow = assignLayer(ensureReport());
+    const L = currentLayer(); const top = res.top.p;
+    openOv('Your chess personality', '<div style="padding-top:14px"><div class="note">From the test alone (' + res.top.sim + '% similar)</div><h1 style="margin:.1em 0">' + esc(top.name) + '</h1><p>' + esc(top.blurb) + ' Exemplar: <b>' + esc(top.gm) + '</b>. Style: ' + esc(top.style) + '.</p>' +
+      '<div class="card">' + axisHTML(res.axes, L ? axObj(L.personality.ax) : null, false) + '<p class="note">Orange: your choices in the test' + (L ? '. Marker: ' + esc(L.name) : '') + '.</p></div>' +
+      (L ? '<div class="card" style="margin-top:12px"><h3 style="margin:0 0 4px">Your engine layer: ' + esc(L.name) + '</h3><p class="note">' + (stNow && stNow.mode === 'manual' ? 'You set this layer by hand, so the test did not change it.' : (stNow.from === 'games+test' ? 'Assigned from your analysed games and this test together' : 'Assigned from this test; it will be refined once your games are analysed') + (before && before !== L.id ? ' (changed from ' + esc(C.layerFor(before).name) + ').' : before ? ' (unchanged).' : '.')) + '</p></div>' : '') +
       '<h3 style="margin-top:16px">What your choices value most</h3><ol>' + res.values.slice(0, 4).map(([d]) => '<li>' + esc(C.DIM_LABEL[d]) + '</li>').join('') + '</ol>' +
       '<h3>The nine styles, from your choices</h3><div class="rank">' + res.styleRank.map((r, i) => '<div class="r' + (i === 0 ? ' top' : '') + '"><span>' + esc(r.style) + '</span><div class="b" style="width:' + r.score + '%"></div><b>' + r.score + '</b></div>').join('') + '</div>' +
       '<p class="note">' + res.nearBest + ' of ' + res.n + ' choices were among the engine\'s equally good moves; median decision time ' + Math.round(res.medT) + 's.</p>' +
-      '<div class="row" style="margin:14px 0 30px"><button type="button" class="go" id="tsUse">Use the ' + esc(top.name.replace('The ', '')) + ' layer</button><button type="button" id="tsKeep">Keep ' + esc(C.layerFor(activeLayer()).name) + '</button></div></div>');
-    $('#tsUse').onclick = () => { setLayer(top.id); closeOv(); renderStyle(); };
-    $('#tsKeep').onclick = () => { closeOv(); renderStyle(); };
+      '<div class="row" style="margin:14px 0 30px"><button type="button" class="go" id="tsDone">Done</button></div></div>');
+    $('#tsDone').onclick = () => { closeOv(); renderStyle(); };
   };
   step(0);
 }
@@ -5666,6 +5775,7 @@ function mineItem(x) {
 function buildLessons() {
   const R = ensureReport(); const pack = PACK || [];
   const L = [];
+  const lay = currentLayer(), star = lay && lay.personality.data;
   const byTheme = (t, kinds) => pack.filter(p => p.themes.includes(t) && (!kinds || kinds.includes(p.kind)));
   const fill = (items, key, n) => shuffle(items, key).slice(0, n);
   if (R) {
@@ -5691,14 +5801,20 @@ function buildLessons() {
       if (mine.length) L.push({ id: 'op', title: 'Opening mistakes from your games', sub: 'The early moves where you lost the most.', concept: ['Most opening losses are tactical: an undefended piece, a pin, or a weak f7/f2.', 'In the opening, ask: is every piece defended, and what does the opponent\'s last move attack?'], items: mine });
     }
   }
-  // Magician lessons, always
+  // the Magician layer's two modes get their own lessons
+  if (lay && lay.modes) {
   const att = pack.filter(p => p.kind === 'tactic' && p.phase !== 'endgame' && p.themes.some(t => /Castled King|Vulnerable King|Sacrifice|Mating Net|Mate in/.test(t)) && /Tal|Kasparov|Alekhine|Fischer/.test(p.star));
   L.push({ id: 'firouzja', title: 'Attack like Firouzja', sub: 'Sharp king attacks from Tal, Kasparov, Alekhine and Fischer: the Magician\'s attacking side.', concept: ['In sharp positions, the side that keeps forcing wins. Count attackers against defenders near the king, then try checks, captures and sacrifices in that order.', 'Firouzja\'s trademark is speed: he chooses the move that keeps the opponent busy, even at a small cost in material.'], items: fill(att, 'att', 7).map(masterItem) });
+  }
   const sq = pack.filter(p => p.kind === 'squeeze');
-  L.push({ id: 'karpov', title: 'The Karpov squeeze', sub: 'Quiet positions with an edge: find the restraining move a world champion played.', concept: ['When you are slightly better and there are no tactics, take away the opponent\'s good moves before making your own plans.', 'Ask: what does my opponent want to do next? Can I prevent it while improving my worst piece?'], items: fill(sq.filter(p => p.star === 'Karpov').concat(sq.filter(p => p.star !== 'Karpov')), 'sq', 7).map(masterItem), tol: 4 });
+  if (lay && lay.modes) L.push({ id: 'karpov', title: 'The Karpov squeeze', sub: 'Quiet positions with an edge: find the restraining move a world champion played.', concept: ['When you are slightly better and there are no tactics, take away the opponent\'s good moves before making your own plans.', 'Ask: what does my opponent want to do next? Can I prevent it while improving my worst piece?'], items: fill(sq.filter(p => p.star === 'Karpov').concat(sq.filter(p => p.star !== 'Karpov')), 'sq', 7).map(masterItem), tol: 4 });
   if (!L.some(l => l.id === 'def')) L.push({ id: 'def', title: 'Only-move defence', sub: 'When one move holds and every other loses. From Karpov, Carlsen, Kasparov and more.', concept: C.THEMES.Defense, items: fill(pack.filter(p => p.kind === 'defense' && p.phase !== 'endgame'), 'def', 7).map(masterItem) });
   if (!L.some(l => l.id === 'eg')) L.push({ id: 'eg', title: 'Endgame technique', sub: 'Precise winning moves in master endgames (Capablanca, Carlsen, Karpov).', concept: ['Endgames reward precise, patient technique: activate the king, create a passed pawn, and cut off the enemy king.', 'Before moving, ask: where is my king going, which pawn becomes passed, what does my opponent want?'], items: fill(pack.filter(p => p.kind === 'technique'), 'eg', 7).map(masterItem) });
-  const lay = C.layerFor(activeLayer()), star = lay.personality.data;
+  if (lay && !star) {
+    const st = lay.personality.style;
+    const pick = /Attacking|Dynamic/.test(st) ? pack.filter(p => p.kind === 'tactic' && p.phase !== 'endgame' && p.themes.some(t => /Castled King|Vulnerable King|Sacrifice|Mat/.test(t))) : /Positional|Technical|Logical/.test(st) ? pack.filter(p => p.kind === 'squeeze' || p.kind === 'technique') : /Tricky/.test(st) ? pack.filter(p => p.kind === 'defense') : pack.filter(p => p.kind === 'tactic');
+    if (pick.length >= 4) L.unshift({ id: 'layer_' + lay.id, title: 'Train like ' + lay.name.replace('The ', 'the '), sub: 'Positions that suit your ' + lay.name.replace('The ', '') + ' layer (' + lay.gm + '\'s kind of chess).', concept: [lay.personality.blurb, 'Before moving, ask what ' + lay.gm + ' would care about most here.'], items: fill(pick, 'lay' + lay.id, 7).map(masterItem) });
+  }
   if (star) {
     const mine = pack.filter(p => p.star === star && p.kind !== 'technique');
     const nm = star === 'Kasparov' && lay.personality.gm !== 'Garry Kasparov' ? 'Kasparov (closest to ' + lay.name.replace('The ', 'the ') + ')' : star;
@@ -5778,6 +5894,7 @@ async function openLesson(lesson, idx) {
   const magicNote = async () => {
     const ls = st.lines || await linesP; if (!ls || ls.length < 2) return;
     await loadLayers();
+    if (!activeLayer()) return;
     const mp = C.layerPick(it.fen, ls, activeLayer()); if (!mp) return;
     const san = C.sanOf(it.fen, mp.uci);
     $('#lpMagic').innerHTML = '<div class="card" style="margin-top:14px"><h3>' + esc(mp.layer.name) + '\'s choice: ' + esc(san) + '</h3><p class="note"><span class="tag">' + esc(mp.mode) + '</span>' + (mp.objective ? 'Same as the engine\'s top move. ' : 'Within ' + mp.lossVsBest.toFixed(1) + '% of the top move. ') + esc(mp.reason) + '</p></div>';
@@ -5901,7 +6018,7 @@ function openReview(r) {
         h += '<p><b>Why it\'s good:</b> ' + esc(bx.text) + '</p><div class="line">' + esc(bx.line) + '</div>';
       }
       if (rec.opp) h += '<p class="note">' + (rec.opp.kind === 'tactic' ? 'There was a winning shot here' : 'This was an only-move moment') + ': ' + esc(rec.opp.themes.join(', ')) + (rec.opp.found ? ' (found).' : ' (missed).') + '</p>';
-      h += '<button type="button" id="rvMagic" style="margin-top:6px">Ask ' + esc(C.layerFor(activeLayer()).name) + '</button><div id="rvMagicOut"></div>';
+      if (currentLayer()) h += '<button type="button" id="rvMagic" style="margin-top:6px">Ask ' + esc(currentLayer().name) + '</button><div id="rvMagicOut"></div>';
     }
     el.innerHTML = h + '</div>';
     const mb = $('#rvMagic'); if (mb) mb.onclick = async () => {
