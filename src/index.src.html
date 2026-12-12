@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chess Lens</title>
+<meta name="claude:search" content="A personal chess analysis app for Chess.com games. Enter a username and a minimum rating, and a built-in engine reviews every matching game, then shows strengths, weaknesses and the behaviour behind mistakes against similarly rated opponents, a chess personality test, swappable grandmaster style layers, puzzle themes to train and master-game lessons. It looks like a green chessboard-themed dashboard with an interactive board, in the spirit of game review and insights tools.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1511);--ink:light-dark(#13201a,#e8efe9);--mute:light-dark(#56665d,#9db0a4);--line:light-dark(#dfe6e1,#25352b);--card:light-dark(#f3f6f2,#152019);--field:light-dark(#24503a,#1b3a2a);--fieldInk:#f2f7f1;--cream:light-dark(#ece6d0,#2b3a2f);--you:light-dark(#257de0,#338ced);--peer:light-dark(#9aa49e,#66746c);--accent:light-dark(#e2452b,#ff6a4d);--good:light-dark(#2e8b3e,#4cbf5e);--bad:light-dark(#c8372d,#ff6b5e);--sqL:#ecead2;--sqD:#6f9454}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow-x:clip;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+h1,h2,h3{font-family:Outfit,Inter,system-ui,sans-serif;line-height:1.08;margin:0 0 .4em;font-weight:600}
+h1{font-size:clamp(32px,8vw,48px)}h2{font-size:clamp(24px,5.5vw,32px)}h3{font-size:19px}
+p{margin:.3em 0 .8em}a{color:var(--you)}small,.mute{color:var(--mute)}
+pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:72px}
+button,input,select{font:inherit;color:inherit}
+button{min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:0 16px;cursor:pointer;font-weight:600}
+button.go{background:var(--accent);border-color:transparent;color:#fff}button.alt{background:var(--field);color:var(--fieldInk);border-color:transparent}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--you);outline-offset:2px}
+input,select{min-height:44px;font-size:16px;border-radius:12px;border:1px solid var(--line);background:var(--bg);padding:0 12px;width:100%}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}.card{background:var(--card);border-radius:16px;padding:16px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<style>
+/*PIECES*/
+</style>
+</head>
+<body>
+
+<style>
+header.top{background:var(--field);color:var(--fieldInk)}
+header.top .wrap{display:flex;align-items:center;gap:12px;min-height:56px}
+header.top b{font-family:Outfit,sans-serif;font-size:21px;letter-spacing:.2px;white-space:nowrap}
+header.top .eng{margin-left:auto;font-size:12px;opacity:.85;text-align:right;line-height:1.25}
+.view{display:none}.view.on{display:block}
+nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--bg);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:60px;text-decoration:none;color:var(--mute);font-size:13px;font-weight:600}
+nav.tabs a svg{width:22px;height:22px}
+nav.tabs a.on{color:var(--ink)}nav.tabs a.on svg{color:var(--accent)}
+</style>
+<header class="top"><div class="wrap"><b>Chess Lens</b><span class="eng" id="engState">Engine: starting…</span></div></header>
+<nav class="tabs" aria-label="Sections">
+  <a href="#analyse" data-v="analyse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>Analyse</a>
+  <a href="#report" data-v="report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Report</a>
+  <a href="#style" data-v="style"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.5 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/></svg>Style</a>
+  <a href="#train" data-v="train"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h11a4 4 0 0 1 4 4v10H8a4 4 0 0 1-4-4z"/><path d="M8 9h7M8 13h5"/></svg>Train</a>
+  <a href="#games" data-v="games"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>Games</a>
+</nav>
+
+<!-- ============ ANALYSE ============ -->
+<style>
+.hero{background:var(--field);color:var(--fieldInk);padding:8px 0 28px}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:28px;align-items:center}
+@media(max-width:820px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
+.hero p{opacity:.9;max-width:60ch}.hero .demo{max-width:440px;width:100%;justify-self:center}
+.hero .demo .cap{font-size:13px;opacity:.85;margin-top:8px}
+.form{background:var(--bg);color:var(--ink);border-radius:18px;padding:16px;display:grid;gap:12px;margin-top:12px}
+.form label{font-size:14px;font-weight:600;display:grid;gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips label{display:flex;align-items:center;gap:6px;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:999px;font-weight:500;cursor:pointer}
+.chips input{width:18px;height:18px;min-height:0;accent-color:var(--accent)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.prog{margin-top:18px}.bar{height:10px;border-radius:99px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .3s}
+.big{font-family:Outfit,sans-serif;font-size:clamp(32px,9vw,52px);line-height:1;font-weight:700}
+.note{font-size:14px;color:var(--mute)}
+.import{margin-top:18px}.months{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.months a{font-size:14px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;text-decoration:none}
+</style>
+<section class="view" id="v-analyse">
+  <div class="hero"><div class="wrap">
+    <div>
+      <h1>Your games, reviewed like a coach would.</h1>
+      <p>Type your Chess.com username, choose the lowest rating to count, and the engine checks every matching game. You get your strengths and weaknesses against similarly rated players, your playing style, the puzzle themes to drill, and master-game lessons built around your gaps.</p>
+      <form class="form" id="setup" autocomplete="off">
+        <label>Chess.com username<input id="user" name="user" placeholder="e.g. hikaru" autocapitalize="off" spellcheck="false" required></label>
+        <div><div class="note" style="font-weight:600;color:var(--ink);margin-bottom:6px">Time controls</div>
+          <div class="chips" id="classes">
+            <label><input type="checkbox" value="bullet">Bullet</label><label><input type="checkbox" value="blitz" checked>Blitz</label><label><input type="checkbox" value="rapid" checked>Rapid</label><label><input type="checkbox" value="daily" checked>Daily</label>
+          </div></div>
+        <div class="two">
+          <label>Games to analyse<select id="limit"><option value="0">All matching</option><option value="50">Latest 50</option><option value="100" selected>Latest 100</option><option value="250">Latest 250</option><option value="500">Latest 500</option><option value="1000">Latest 1000</option></select></label>
+          <label>Engine depth<select id="depth"><option value="10">Quick (depth 10)</option><option value="12" selected>Standard (depth 12)</option><option value="15">Deep (depth 15)</option></select></label>
+        </div>
+        <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" id="rated" checked style="width:20px;height:20px;min-height:0;accent-color:var(--accent)">Rated games only</label>
+        <button class="go" type="submit" id="goBtn">Analyse games</button>
+        <div class="note" id="savedNote"></div>
+      </form>
+    </div>
+    <div class="demo"><div class="board" id="heroBoard"></div><div class="cap" id="heroCap"></div></div>
+  </div></div>
+  <div class="wrap">
+    <div class="card prog" id="progCard" hidden>
+      <div class="row" style="justify-content:space-between"><h3 id="progTitle" style="margin:0">Analysing</h3><span class="note" id="progEta"></span></div>
+      <div class="bar" style="margin:10px 0"><i id="progBar"></i></div>
+      <div class="note" id="progText"></div>
+      <div class="row" style="margin-top:10px"><button id="pauseBtn" type="button">Pause</button><button id="stopBtn" type="button">Stop and show report</button></div>
+      <p class="note" style="margin-top:10px">Keep this screen open: phones pause background tabs. Finished games are saved on this device, so you can stop and continue later without starting again.</p>
+    </div>
+    <div class="card import" id="importCard" hidden>
+      <h3>Load your games from files</h3>
+      <p id="importWhy">This copy of the app can't connect to Chess.com directly, so load your monthly game files instead. Tap a month to download it from Chess.com, then come back and choose the files.</p>
+      <div class="months" id="monthLinks"></div>
+      <label style="font-weight:600">Choose .pgn files<input type="file" id="pgnFiles" accept=".pgn,text/plain,application/x-chess-pgn" multiple style="padding-top:9px"></label>
+      <details style="margin-top:10px"><summary>Or paste PGN text</summary><textarea id="pgnPaste" rows="5" style="width:100%;margin-top:8px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:14px/1.4 ui-monospace,monospace;padding:10px"></textarea><button type="button" id="pasteBtn" style="margin-top:8px">Use pasted games</button></details>
+    </div>
+    <div class="card" style="margin-top:18px">
+      <h3>About the engine</h3>
+      <p class="note">Your moves are graded by plain <b>Stockfish 19</b> (lite network, running on your phone) against the objective best move; nothing is tuned during analysis. Afterwards, Chess Lens reads your style and <b>assigns you a style layer</b>: one of 16, one per Chess.com personality, each modelled on a master (the Magician, for example: Chess.com's exemplar is Firouzja, the layer is tuned on Tal's games, the original Magician, and it plays Firouzja-style forcing chess in sharp positions and a Karpov squeeze in quiet ones). The layer adds a second opinion in lessons and game review: which of several equally good moves your master would choose. "Peers" are your opponents in the same games, so the comparison is always with players of your rating. Mittens was never released and Komodo Dragon 3 can't run in a browser; Stockfish is the stronger engine anyway. Stockfish is free software (GPLv3) by the Stockfish developers; the browser build is by Nathan Rugg.</p>
+      <div class="row"><button type="button" id="clearBtn">Clear saved analyses</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ REPORT ============ -->
+<style>
+.band{background:var(--field);color:var(--fieldInk);padding:22px 0}
+.band input{color:var(--ink);background:var(--bg)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:14px;margin-top:14px}
+.kpi .v{font-family:Outfit,sans-serif;font-size:34px;font-weight:700;line-height:1}.kpi .l{font-size:13px;opacity:.85}
+.legend{display:flex;gap:14px;font-size:13px;color:var(--mute);flex-wrap:wrap}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.sec{padding:26px 0 4px}.sec h2{margin-bottom:4px}.sec>.wrap>p.lead{color:var(--mute);margin-top:0}
+.pair{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:4px 10px;align-items:center;font-size:14px;margin:8px 0}
+.pair .t{grid-row:span 2}.pair .b{height:12px;border-radius:0 4px 4px 0;position:relative;background:var(--you)}.pair .b.p{background:var(--peer)}
+.pair .b span{position:absolute;left:calc(100% + 6px);top:-4px;font-size:12px;white-space:nowrap;color:var(--ink)}
+.div{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:8px;align-items:center;font-size:14px;padding:7px 0;border-bottom:1px solid var(--line)}
+.div .track{position:relative;height:16px}.div .track::before{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--mute)}
+.div .track i{position:absolute;top:2px;height:12px;border-radius:4px}
+.div .vals{grid-column:1/-1;font-size:12px;color:var(--mute);margin-top:-4px}
+.why{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}.why .it{background:var(--card);border-radius:16px;padding:14px;border-top:4px solid var(--accent)}.why .k{font-family:Outfit,sans-serif;font-weight:700;color:var(--accent)}.why h3{margin:.2em 0}.why .fix{font-size:14px;background:var(--bg);border-radius:10px;padding:8px 10px}
+.sw{display:grid;gap:10px}.sw .it{border-radius:14px;padding:12px 14px;background:var(--card)}.sw .it b{display:block}
+.sw .it .n{font-size:13px;color:var(--mute)}.sw.good .it{border-left:4px solid var(--good)}.sw.badd .it{border-left:4px solid var(--bad)}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:13px;color:var(--mute);font-weight:600}
+.cls{display:inline-block;min-width:1.6em;text-align:center;border-radius:6px;padding:0 5px;font-weight:700;font-size:12px;color:#10170f}
+.empty{padding:40px 0;text-align:center;color:var(--mute)}
+svg text{fill:var(--ink)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style>
+<section class="view" id="v-report"><div id="reportBody"><div class="wrap empty">Analyse some games first. The report fills in as games finish.</div></div></section>
+
+<!-- ============ STYLE ============ -->
+<style>
+.styleHero{background:var(--field);color:var(--fieldInk);padding:24px 0}
+.styleHero .wrap{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px}
+@media(max-width:820px){.styleHero .wrap{grid-template-columns:minmax(0,1fr)}}
+.styleHero .fit{font-family:Outfit,sans-serif;font-size:64px;font-weight:700;line-height:1}
+.axis{margin:16px 0}.axis .ends{display:flex;justify-content:space-between;font-size:13px;opacity:.9}
+.axis .tr{position:relative;height:14px;border-radius:99px;background:rgba(255,255,255,.18);margin-top:4px}
+.axis .me{position:absolute;top:-4px;width:22px;height:22px;border-radius:50%;background:var(--accent);border:3px solid #fff;transform:translateX(-50%)}
+.axis .mg{position:absolute;top:-6px;width:4px;height:26px;background:#fff;transform:translateX(-50%);border-radius:2px}
+.who{display:flex;flex-wrap:wrap;gap:8px}.who span{background:var(--cream);color:var(--ink);border-radius:999px;padding:4px 12px;font-size:14px}
+.rank .r{display:grid;grid-template-columns:7em minmax(0,1fr) 2.5em;gap:10px;align-items:center;margin:8px 0;font-size:14px}
+.rank .r .b{height:12px;border-radius:0 4px 4px 0;background:var(--peer)}.rank .r.top .b{background:var(--accent)}
+.sty{border-top:1px solid var(--line);padding:14px 0}
+.axis.light .ends{color:var(--mute)}.axis.light .tr{background:var(--line)}.axis.light .mg{background:var(--ink)}
+.axis .me.t{background:var(--you)}.axis .me.lay{width:14px;height:14px;top:0;border-width:2px;background:var(--ink)}
+.layers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}.lay{background:var(--card);border-radius:16px;padding:14px;border:2px solid transparent}.lay.on{border-color:var(--accent)}
+.plan{margin:6px 0;padding-left:18px;font-size:14px}.plan li{margin:4px 0}
+.laycard{display:grid;gap:2px;margin-top:16px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.12);color:var(--fieldInk);text-decoration:none;border:1px solid rgba(255,255,255,.25)}.laycard b{font-family:Outfit,sans-serif;font-size:24px}.laycard span{font-size:14px}
+</style>
+<section class="view" id="v-style"><div id="styleBody"><div class="wrap empty">Your style profile appears after the first analysis.</div></div></section>
+
+<!-- ============ TRAIN ============ -->
+<style>
+.trainHead{background:var(--cream);padding:22px 0}
+.pz{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.pz .it{background:var(--bg);border-radius:14px;padding:14px;border:1px solid var(--line)}.pz .it .k{font-size:12px;color:var(--mute);font-weight:600}
+.pz .it h3{margin:.2em 0}.pz .pri{font-family:Outfit,sans-serif;font-weight:700;color:var(--accent);font-size:15px}
+.lessons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
+.lesson{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;align-items:center;background:var(--card);border-radius:16px;padding:12px;text-align:left;border:0;min-height:0;font-weight:400}
+.lesson .board{pointer-events:none}.lesson b{font-family:Outfit,sans-serif;font-size:18px;display:block;line-height:1.15}.lesson .n{font-size:13px;color:var(--mute)}
+</style>
+<section class="view" id="v-train"><div id="trainBody"><div class="wrap empty">Training appears after the first analysis. Master lessons load below.</div></div></section>
+
+<!-- ============ GAMES ============ -->
+<style>
+.glist .g{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer;background:none;border-radius:0;border-left:0;border-right:0;border-top:0;width:100%;text-align:left;font-weight:400;min-height:56px}
+.res{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-weight:700;color:#fff;font-size:13px}.res.win{background:var(--good)}.res.loss{background:var(--bad)}.res.draw{background:var(--peer)}
+.accs{font-size:13px;text-align:right}.accs b{font-size:16px}
+</style>
+<section class="view" id="v-games"><div id="gamesBody"><div class="wrap empty">Analysed games will be listed here.</div></div></section>
+
+<!-- ============ SHARED: board, overlay ============ -->
+<style>
+.board{position:relative;display:grid;grid-template-columns:repeat(8,minmax(0,1fr));aspect-ratio:1;width:100%;border-radius:8px;overflow:hidden;touch-action:manipulation;user-select:none;-webkit-user-select:none;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+.board .s{position:relative;aspect-ratio:1}.board .s.l{background:var(--sqL)}.board .s.d{background:var(--sqD)}
+.board .pc{position:absolute;inset:0;background-size:100% 100%;pointer-events:none}
+.board .s.last{background-image:linear-gradient(rgba(255,214,64,.45),rgba(255,214,64,.45))}
+.board .s.sel{box-shadow:inset 0 0 0 4px rgba(37,125,224,.85)}
+.board .s.tg::after{content:"";position:absolute;left:36%;top:36%;width:28%;height:28%;border-radius:50%;background:rgba(20,30,20,.32)}
+.board .s.tg.cap::after{left:4%;top:4%;width:92%;height:92%;background:none;border:5px solid rgba(20,30,20,.3);box-sizing:border-box}
+.board .s.hint{box-shadow:inset 0 0 0 4px var(--accent)}
+.board .co{position:absolute;font-size:10px;font-weight:700;line-height:1;opacity:.75;pointer-events:none;color:#2d3b26}.board .s.d .co{color:#f1efd9}
+.board .co.f{right:3px;bottom:2px}.board .co.r{left:3px;top:3px}
+.board svg.ar{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.evalbar{height:12px;border-radius:99px;background:#2a2a2a;overflow:hidden;margin:8px 0}.evalbar i{display:block;height:100%;background:#f4f4f0;transition:width .3s}
+.ov{position:fixed;inset:0;z-index:40;background:var(--bg);overflow:auto;display:none;padding-bottom:30px}.ov.on{display:block}
+.ov .bar2{position:sticky;top:0;z-index:2;background:var(--field);color:var(--fieldInk);display:flex;align-items:center;gap:10px;padding:6px 12px;padding-top:max(6px,env(safe-area-inset-top))}
+.ov .bar2 button{background:transparent;color:inherit;border-color:rgba(255,255,255,.35)}
+.ov .bar2 .tt{font-family:Outfit,sans-serif;font-weight:600;font-size:18px;flex:1}
+.lp{display:grid;grid-template-columns:minmax(0,520px) minmax(0,1fr);gap:22px;padding-top:14px}
+@media(max-width:900px){.lp{grid-template-columns:minmax(0,1fr)}}
+.verdict{border-radius:14px;padding:14px;margin:10px 0}.verdict.ok{background:color-mix(in srgb,var(--good) 16%,var(--bg));border:1px solid var(--good)}.verdict.no{background:color-mix(in srgb,var(--bad) 13%,var(--bg));border:1px solid var(--bad)}
+.verdict h3{margin:0 0 4px}.line{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);border-radius:10px;padding:8px 10px;margin:6px 0;overflow-wrap:anywhere}
+.sides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}.sides .sd{background:var(--card);border-radius:14px;padding:12px}
+.sides ul{margin:4px 0 8px;padding-left:18px}.sides li{margin:3px 0;font-size:14px}.sides li small{display:block}
+.steps{counter-reset:s;list-style:none;padding:0}.steps li{counter-increment:s;position:relative;padding-left:34px;margin:10px 0;font-size:15px}
+.steps li::before{content:counter(s);position:absolute;left:0;top:0;width:24px;height:24px;border-radius:50%;background:var(--field);color:var(--fieldInk);font-size:13px;display:grid;place-items:center;font-weight:700}
+.tag{display:inline-block;font-size:12px;font-weight:600;background:var(--cream);color:var(--ink);border-radius:999px;padding:2px 10px;margin:2px 4px 2px 0}
+.mvlist{display:grid;grid-template-columns:2.4em minmax(0,1fr) minmax(0,1fr);gap:2px;font-size:14px;max-height:320px;overflow:auto}
+.mvlist button{min-height:34px;padding:0 6px;border-radius:8px;text-align:left;font-weight:500;background:transparent;border:0;display:flex;gap:6px;align-items:center}
+.mvlist button.cur{background:var(--cream)}.mvlist .no{color:var(--mute);padding-top:7px;font-size:13px}
+.modal{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;padding:16px}.modal.on{display:flex}
+.modal .box{background:var(--bg);border-radius:18px;padding:20px;width:min(440px,100%);display:grid;gap:12px}
+.prom{display:flex;gap:8px}.prom button{width:64px;height:64px;padding:0;position:relative}
+.dots{display:flex;gap:6px}.dots i{width:10px;height:10px;border-radius:50%;background:var(--line)}.dots i.done{background:var(--good)}.dots i.cur{background:var(--accent)}
+</style>
+<div class="ov" id="ov" role="dialog" aria-modal="true"><div class="bar2"><button type="button" id="ovClose" aria-label="Close">Close</button><span class="tt" id="ovTitle"></span></div><div class="wrap" id="ovBody"></div></div>
+<div class="modal" id="modal"><div class="box" id="modalBox"></div></div>
+
+<script>/*LIBS*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
