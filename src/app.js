@@ -13,6 +13,15 @@ const badge = c => '<span class="cls" style="background:' + (CLS[c] || CLS.Good)
 const dateStr = t => { if (!t) return ''; const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
 /* ---------------- storage ---------------- */
+// Show unexpected errors on screen instead of failing silently (so a broken tap is visible and can be reported).
+function showFault(msg) {
+  if (!msg || /ResizeObserver|Script error/i.test(msg)) return;
+  let el = document.getElementById('fault');
+  if (!el) { el = document.createElement('div'); el.id = 'fault'; el.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99;background:#b3261e;color:#fff;padding:10px 12px;border-radius:10px;font-size:14px;box-shadow:0 4px 18px rgba(0,0,0,.25)'; el.onclick = () => el.remove(); document.body.appendChild(el); }
+  el.textContent = 'Something went wrong: ' + String(msg).slice(0, 200) + '. Tap to close. If it keeps happening, screenshot this for whoever shared Chess Lens with you.';
+}
+window.addEventListener('error', e => showFault(e.message));
+window.addEventListener('unhandledrejection', e => showFault(e.reason && (e.reason.message || String(e.reason))));
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('cl_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('cl_' + k, JSON.stringify(v)); } catch (e) {} }

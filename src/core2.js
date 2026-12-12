@@ -74,21 +74,20 @@ function push(o, k, v) { (o[k] = o[k] || []).push(v); }
 function mean(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; }
 function median(a) { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return b[Math.floor(b.length / 2)]; }
 function std(a) { const m = mean(a); return a.length > 1 ? Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1)) : 0; }
-// A "messy" position: at least two of: something en prise, a king in danger, opposite-side castling,
-// only one good move (critical), several checks available, unbalanced material. Cached on the move record.
+// A "messy" position: at least two of these hold for the move's position. Built only from what the engine pass
+// already stored on each move record, so it costs nothing (an earlier version analysed the board again for every
+// move and froze phones for a minute on big reports). Cached on the record.
+//   only one good move (critical) · material unbalanced · a sharp swing position with checks or captures flying ·
+//   pressure on a king zone · a threat was left unanswered · a tactical shot was available
 function isMessy(r) {
   if (r._messy != null) return r._messy;
   let n = 0;
-  const F = C.features(r.fen);
-  if (F) {
-    const me = r.side;
-    if (F.w.enPrise.length || F.b.enPrise.length) n++;
-    if (Math.max(F.w.kingDanger, F.b.kingDanger) >= 22) n++;
-    if (F.w.castled && F.b.castled && ((F.w.kingSq || 'e')[0] >= 'f') !== ((F.b.kingSq || 'e')[0] >= 'f')) n++;
-    if (F[me].checks.length >= 2) n++;
-  }
   if (r.gap >= 8) n++;
   if (r.imbalance) n++;
+  if ((r.check || r.captured) && Math.abs((r.wpBefore == null ? 50 : r.wpBefore) - 50) < 40) n++;
+  if ((r.kzGain || 0) > 0) n++;
+  if (r.threatIgnored) n++;
+  if (r.opp && r.opp.kind) n++;
   return (r._messy = n >= 2);
 }
 
@@ -113,7 +112,7 @@ function gameLevel(g, rs, gl, side, res) {
   if (res === 'win') {
     gl.wins++;
     const mine = R.slice(-12).filter(r => r.side === side);
-    if (/#/.test(last.san) || mine.filter(r => r.check).length >= 2 || mine.some(r => (r.kzAfter || 0) >= 5)) gl.attackWins++;
+    if (/#/.test(last.san) || mine.filter(r => r.check).length >= 2 || mine.some(r => (r.kzGain || 0) >= 2)) gl.attackWins++;
     if (last.fullmove <= 30) gl.shortWins++;
     if (last.phase === 'endgame') gl.endgameWins++;
   }
@@ -314,43 +313,43 @@ function strengthsWeaknesses(M) {
    From games alone only attacking/positional is clearly better than chance; the other three axes lean on the
    personality test when you have taken it (see assignLayer in app.js). */
 const AXIS_SPEC = {
-  attacking: { confidence: 0.66, poles: ['Attacking', 'Positional'], terms: [
+  attacking: { confidence: 0.69, poles: ['Attacking', 'Positional'], terms: [
     ['forcing', 0, 'pct', 'forcing', 'more of your moves are checks or captures', 'fewer of your moves are checks or captures'],
     ['kz', 0, 'num', 'kz', 'you aim more pieces at the enemy king', 'you aim fewer pieces at the enemy king'],
-    ['sacRate', 0.408, 'sac', null, 'you give up material for the initiative more often', 'you rarely give up material'],
+    ['sacRate', 0.43, 'sac', null, 'you give up material for the initiative more often', 'you rarely give up material'],
     ['adv', 0, 'num', 'adv', 'your pieces push further into the opponent\'s half', 'you keep your pieces further back'],
     ['quietEdge', 0, null, null, 'you are relatively stronger in quiet, strategic positions than in sharp ones', 'you are relatively stronger in sharp positions than in quiet ones'],
-    ['attackWins', 0.268, 'pct', 'attackWins', 'more of your wins finish with an attack on the king', 'fewer of your wins finish with an attack on the king'],
+    ['attackWins', 0, 'pct', 'attackWins', 'more of your wins finish with an attack on the king', 'fewer of your wins finish with an attack on the king'],
     ['shortWins', 0, 'pct', 'shortWins', 'more of your wins are over by move 30', 'your wins take longer'],
-    ['gambits', 1.015, 'pct', 'gambits', 'you play gambits (material for time in the opening) more often', 'you rarely gambit material in the opening'],
-    ['earlyMessy', 0.45, 'pct', 'earlyMessy', 'your openings get sharp sooner', 'your openings stay calmer'],
+    ['gambits', 1.037, 'pct', 'gambits', 'you play gambits (material for time in the opening) more often', 'you rarely gambit material in the opening'],
+    ['earlyMessy', 0, 'pct', 'earlyMessy', 'your openings get sharp sooner', 'your openings stay calmer'],
     ['longCastle', 0, 'pct', 'longCastle', 'you castle queenside more often', 'you castle queenside less often'],
-    ['endgameWins', -0.106, 'pct', 'endgameWins', 'more of your wins come in the endgame', 'fewer of your wins come in the endgame'],
+    ['endgameWins', 0, 'pct', 'endgameWins', 'more of your wins come in the endgame', 'fewer of your wins come in the endgame'],
     ['qTradeInit', 0, 'pct', 'qTradeInit', 'you are usually the one who trades queens early', 'you usually avoid early queen trades']
   ] },
   emotional: { confidence: 0.52, poles: ['Emotional', 'Calm'], terms: [
     ['tilt', 0.381, null, null, 'your mistakes cluster after setbacks (a mistake, a lost game, a losing position)', 'your level holds after setbacks'],
-    ['accSwing', 0.033, 'num', 'accSwing', 'your accuracy swings more from game to game', 'your accuracy is steadier from game to game'],
-    ['consistency', -0.011, null, null, 'your play within a game is steadier', 'your play within a game is more uneven'],
-    ['imb', 0.058, 'pct', 'imb', 'you steer into unbalanced material more often', 'you keep material balanced'],
+    ['accSwing', 0.034, 'num', 'accSwing', 'your accuracy swings more from game to game', 'your accuracy is steadier from game to game'],
+    ['consistency', -0.01, null, null, 'your play within a game is steadier', 'your play within a game is more uneven'],
+    ['imb', 0.057, 'pct', 'imb', 'you steer into unbalanced material more often', 'you keep material balanced'],
     ['specShare', 0, 'spec', null, 'more of your sacrifices are gambles', 'your sacrifices are mostly sound'],
     ['resultTilt', 0.166, null, null, 'your results drop in the games right after a loss', 'your results hold up after a loss']
   ] },
   // Intuition vs calculation: in messy positions, does the player set hard problems and take practical chances
   // (pattern, feel, big-picture judgement), or work the lines out and find the exact moves?
-  intuitive: { confidence: 0.55, poles: ['Intuitive', 'Calculating'], terms: [
-    ['problems', 0.627, 'pct', 'problems', 'in messy positions your moves more often leave the opponent only one good reply', 'in messy positions your moves less often leave the opponent a single narrow path'],
+  intuitive: { confidence: 0.52, poles: ['Intuitive', 'Calculating'], terms: [
+    ['problems', 0.245, 'pct', 'problems', 'in messy positions your moves more often leave the opponent only one good reply', 'in messy positions your moves less often leave the opponent a single narrow path'],
     ['practical', 0, 'pct', 'practical', 'you take practical chances: small objective concessions that hand the opponent a hard problem', 'you rarely trade objective accuracy for practical chances'],
     ['messyTempo', 0, 'x', 'messyTempo', 'you slow down much more in messy positions (working lines out)', 'you play messy positions at close to your normal speed (feel and patterns)'],
-    ['specShare', 0.26, 'spec', null, 'your sacrifices are more often for initiative and activity than for a worked-out win', 'your sacrifices are more often worked out to a concrete result'],
-    ['cracks', 0.231, 'pct', 'cracks', 'opponents go wrong more often right after your moves in messy positions', 'opponents go wrong less often right after your moves in messy positions'],
-    ['fast', 0.563, 'acc', 'fast', 'your quick moves hold up better (pattern recognition)', 'your quick moves cost you more than your peers\''],
+    ['specShare', 0.353, 'spec', null, 'your sacrifices are more often for initiative and activity than for a worked-out win', 'your sacrifices are more often worked out to a concrete result'],
+    ['cracks', 0, 'pct', 'cracks', 'opponents go wrong more often right after your moves in messy positions', 'opponents go wrong less often right after your moves in messy positions'],
+    ['fast', 0.542, 'acc', 'fast', 'your quick moves hold up better (pattern recognition)', 'your quick moves cost you more than your peers\''],
     ['messyAcc', 0, 'acc', 'messyAcc', 'you are more precise than your peers in messy positions', 'you are less precise than your peers in messy positions'],
     ['sharp', 0, 'acc', 'sharp', 'you find the only move more often when there is one', 'you miss only-moves more often'],
     ['tactics', 0, 'pct', 'tactics', 'you find winning combinations more often', 'you find winning combinations less often'],
     ['steer', 0, 'pct', 'steer', 'your moves steer the game into messy positions more often', 'your moves keep the game tidier']
   ] },
-  studious: { confidence: 0.50, poles: ['Studious', 'Playful'], terms: [
+  studious: { confidence: 0.60, poles: ['Studious', 'Playful'], terms: [
     ['opening', 0, 'acc', 'opening', 'your openings are more accurate than your peers\' (preparation)', 'your openings are less accurate than your peers\''],
     ['repertoire', 0, null, null, 'you stick to a steady repertoire', 'you vary your openings a lot'],
     ['conversion', 0, 'pct', 'conversion', 'you convert winning positions more reliably', 'you let more winning positions slip'],

@@ -45,12 +45,15 @@ Plain Stockfish grades every game. No style or layer touches the grading.
    what it means when you are above or below your peers. Positive weights push toward the
    first pole. Axis value = tanh(sum of weight × indicator), from −1 to +1.
 
-   | Axis | Evidence (weight) |
+   | Axis | Calibrated evidence (weight) · confidence |
    |---|---|
-   | Attacking ↔ Positional | checks and captures (.25), pieces aimed at the king (.25), sacrifices per game (.2), advanced pieces (.1), stronger in quiet than sharp positions (−.2) |
-   | Emotional ↔ Calm | mistakes cluster after setbacks (.35), game-to-game accuracy swings (.25), steady play within a game (−.15), unbalanced material (.1), gamble sacrifices (.1) |
-   | Intuitive ↔ Calculating | in messy positions: leaves the opponent one good reply (.25), practical concessions that hand over a hard problem (.2), slows down a lot (−.2), opponents crack right after (.1). Also: sacrifices for initiative rather than a worked-out win (.15), quick moves hold up (.1). Toward calculating: precise in messy positions (−.3), finds only-moves (−.2), finds combinations (−.1) |
-   | Studious ↔ Playful | accurate openings (.3), steady repertoire (.2), converts wins (.15), sets tricks (−.25), swindles bad positions (−.15) |
+   | Attacking ↔ Positional | gambits (1.04), sacrifices per game (.43) · 0.69 |
+   | Emotional ↔ Calm | mistakes cluster after setbacks (.38), results drop after a loss (.17), unbalanced material (.06), accuracy swings (.03) · 0.52 |
+   | Intuitive ↔ Calculating | quick moves hold up (.54), sacrifices for initiative rather than a worked-out win (.35), leaves the opponent one good reply in messy positions (.25) · 0.52 |
+   | Studious ↔ Playful | sets tricks (−.53), swindles bad positions (−.39) · 0.60 |
+
+   Every other term in `AXIS_SPEC` is listed at weight 0: it did not help place the 30 masters. Confidence is the
+   share of masters put on the right pole when left out of the fit.
 
    The intuition axis follows this definition. An intuitive player meets a messy position
    by creating sharp problems for the opponent, rather than calculating the best move to
