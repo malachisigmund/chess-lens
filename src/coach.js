@@ -8,7 +8,12 @@
      no cost. Bigger devices get a bigger model. Chess facts always come from Stockfish and the analysis.
    Devices without WebGPU get the built-in coach: the same brief, phrased by templates instead of a model. */
 const WEBLLM_URL = 'https://esm.run/@mlc-ai/web-llm@0.2.89';
+// Processor (CPU) mode, for browsers without WebGPU: llama.cpp compiled to WebAssembly (wllama), slower but runs anywhere.
+const WLLAMA_URL = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/index.js';
+const WLLAMA_WASM = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm/wllama.wasm';
+const CPU_MODEL = { id: 'cpu-qwen2.5-0.5b', label: 'Tiny (Qwen2.5 0.5B), about 0.4 GB, runs on the processor: slower, but works in any browser', gb: 0.4, cpu: true, repo: 'Qwen/Qwen2.5-0.5B-Instruct-GGUF', file: 'qwen2.5-0.5b-instruct-q4_k_m.gguf' };
 const COACH_MODELS = [
+  CPU_MODEL,
   { id: 'Llama-3.2-1B-Instruct', label: 'Small (Llama 3.2 1B), about 0.7 GB, for most phones', gb: 0.9, qwen: false },
   { id: 'Qwen3-1.7B', label: 'Medium (Qwen3 1.7B), about 1 GB, for newer phones and laptops', gb: 2.0, qwen: true },
   { id: 'Qwen3-4B', label: 'Large (Qwen3 4B), about 2.3 GB, for laptops and desktops', gb: 3.4, qwen: true },
@@ -113,17 +118,31 @@ async function coachDevice() {
 }
 const mlcId = (m, f16) => m.id + '-' + (f16 ? 'q4f16_1' : 'q4f32_1') + '-MLC';
 
+async function wakeCpu(note) {
+  COACH.status = 'loading'; COACH.msg = (note ? note + ' ' : '') + 'Loading the processor model…'; renderCoach();
+  try {
+    const mod = await import(WLLAMA_URL);
+    const w = new mod.Wllama({ default: WLLAMA_WASM });
+    await w.loadModelFromHF({ repo: CPU_MODEL.repo, file: CPU_MODEL.file }, { n_ctx: 3072, n_gpu_layers: 0, progressCallback: ({ loaded, total }) => { COACH.msg = (note ? note + ' ' : '') + 'Downloading the processor model (one time only): ' + Math.round(100 * loaded / Math.max(1, total)) + '% of ' + (total / 1e9).toFixed(2) + ' GB'; updCoachStatus(); } });
+    COACH.engine = { cpu: w }; COACH.model = CPU_MODEL; COACH.status = 'ready'; COACH.msg = '';
+    const s = coachState(); s.model = CPU_MODEL.id; saveCoach(s);
+  } catch (e) {
+    COACH.engine = null; COACH.status = 'builtin'; COACH.msg = 'The processor model could not load here (' + String(e.message || e).slice(0, 120) + '), so your coach uses the built-in mode.';
+  }
+  renderCoach();
+}
 async function wakeCoach(modelId) {
   if (COACH.status === 'loading') return;
+  if (modelId === CPU_MODEL.id) return wakeCpu();
   const dev = await coachDevice();
-  if (!dev.gpu) { COACH.status = 'builtin'; COACH.msg = 'This device has no WebGPU, so your coach uses the built-in mode.'; renderCoach(); return; }
+  if (!dev.gpu) return wakeCpu('This browser has no WebGPU (common inside apps like Instagram, Messenger or Discord, on iPhones before iOS 26, and in Firefox), so your coach runs on the processor instead: slower replies. For the faster version, open Chess Lens in Chrome, Edge or Safari directly.');
   const order = COACH_MODELS.map(m => m.id); let i = order.indexOf(modelId || dev.pick);
   COACH.status = 'loading'; renderCoach();
   let webllm;
   try { webllm = await import(WEBLLM_URL); }
   catch (e) { COACH.status = 'builtin'; COACH.msg = 'Could not load the in-browser AI engine (' + e.message + '). Using the built-in coach.'; renderCoach(); return; }
   for (; i >= 0; i--) {
-    const m = COACH_MODELS[i];
+    const m = COACH_MODELS[i]; if (m.cpu) break;
     try {
       COACH.msg = 'Downloading ' + m.label + '… (one time only; it is cached on this device)'; updCoachStatus();
       COACH.engine = await webllm.CreateMLCEngine(mlcId(m, dev.f16), { initProgressCallback: p => { COACH.msg = p.text; updCoachStatus(); } });
@@ -136,7 +155,7 @@ async function wakeCoach(modelId) {
       COACH.engine = null;
     }
   }
-  COACH.status = 'builtin'; COACH.msg = 'No model fitted on this device, so your coach uses the built-in mode.'; renderCoach();
+  return wakeCpu('No graphics model fitted on this device.');
 }
 
 /* ---- the Analyst ---- */
@@ -264,7 +283,8 @@ async function coachSay(text, opening) {
       const messages = [{ role: 'system', content: coachSystem(tc.c, tc.L.personality) + '\n\n' + brief }].concat(hist, [{ role: 'user', content: opening ? '(The player has just opened the Coach tab. Start the conversation.)' : text }]);
       const req = { messages, stream: true, temperature: 0.7, max_tokens: 220 };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
-      const chunks = await COACH.engine.chat.completions.create(req);
+      if (COACH.model && COACH.model.cpu) { req.max_tokens = 180; req.messages = [messages[0]].concat(messages.slice(1).slice(-5)); }
+      const chunks = COACH.model && COACH.model.cpu ? await COACH.engine.cpu.createChatCompletion(req) : await COACH.engine.chat.completions.create(req);
       for await (const ch of chunks) { entry.text += (ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content) || ''; updLastBubble(entry.text); }
     } else entry.text = builtinReply(tc.c, B, text);
   } catch (e) { entry.text = builtinReply(tc.c, B, text) + '\n(The AI model stopped: ' + String(e.message || e).slice(0, 100) + '. That reply came from the built-in coach.)'; }
@@ -306,7 +326,7 @@ function renderCoach() {
   const tc = theCoach(), s = coachState();
   if (!tc) { body.innerHTML = '<div class="wrap empty">Your coach is assigned with your style layer. Analyse your games first (or take the personality test on the Style tab).</div>'; return; }
   const { c } = tc;
-  const status = COACH.status === 'ready' ? 'Thinking with ' + COACH.model.label.split(',')[0] + ', running on this device.' : COACH.status === 'loading' ? 'Waking up…' : COACH.status === 'builtin' ? 'Built-in mode: short answers from your analysis, no AI model.' : 'Asleep.';
+  const status = COACH.status === 'ready' ? 'Thinking with ' + COACH.model.label.split(',')[0] + ', running on this device' + (COACH.model.cpu ? ' (on the processor, so replies take longer).' : '.') : COACH.status === 'loading' ? 'Waking up…' : COACH.status === 'builtin' ? 'Built-in mode: short answers from your analysis, no AI model.' : 'Asleep.';
   const nb = s.notebook;
   body.innerHTML = '<div class="wrap"><div class="coachHead"><div><div class="note">Your coach, the patron of the ' + esc(tc.L.name.replace('The ', '')) + ' row</div><h1 style="margin:.1em 0">' + esc(c.name) + ', ' + esc(c.title) + '</h1><p class="note">' + esc(c.temper) + '</p></div></div>' +
     '<div class="card"><p class="note"><b>Status:</b> ' + esc(status) + ' <span id="coachStatus">' + esc(COACH.msg || '') + '</span></p>' +
@@ -320,7 +340,7 @@ function renderCoach() {
     '<p><b>Goals:</b> ' + esc(nb.goals.join('; ') || 'none yet') + '</p><p><b>Struggles you mentioned:</b> ' + esc(nb.struggles.join('; ') || 'none yet') + '</p><p><b>Notes:</b> ' + esc(nb.notes.join('; ') || 'none yet') + '</p>' +
     '<p><b>Homework:</b></p><ul>' + (nb.homework.length ? nb.homework.map((h, i) => '<li><label><input type="checkbox" data-hw="' + i + '"' + (h.done ? ' checked' : '') + '> ' + esc(h.text) + '</label></li>').join('') : '<li>none yet</li>') + '</ul>' +
     '<button type="button" class="alt" id="coachForget">Clear the notebook and chat</button></details>' +
-    '<p class="note" style="padding-bottom:24px">The AI only does the talking. Every fact about your games comes from Stockfish and your analysis, which the Analyst briefs it with. Small models still make mistakes in wording: if something sounds off, check it on the board. Models: Qwen3 (Apache 2.0) and Llama 3.2 (Built with Llama), run by WebLLM.</p></div>';
+    '<p class="note" style="padding-bottom:24px">The AI only does the talking. Every fact about your games comes from Stockfish and your analysis, which the Analyst briefs it with. Small models still make mistakes in wording: if something sounds off, check it on the board. Models: Qwen3 and Qwen2.5 (Apache 2.0) and Llama 3.2 (Built with Llama), run by WebLLM, or by wllama on the processor.</p></div>';
   renderCoachLog();
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
   coachBadge();
