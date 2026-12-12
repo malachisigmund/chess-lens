@@ -643,7 +643,8 @@ function groundFor(it) {
 }
 function coachHTML(id) {
   const c = C.COACHES && C.COACHES[id]; if (!c) return '';
-  return '<div class="card" style="margin:12px 0;max-width:62ch"><div class="note">Your coach</div><h3 style="margin:.1em 0">' + esc(c.name + ', ' + c.title) + '</h3><p style="font-size:14px">' + esc(c.temper) + '</p><p class="note">' + esc(c.born) + ' An original character: not, and not speaking for, either player.</p><details><summary>How ' + esc(c.name) + ' coaches</summary><p style="font-size:14px">' + esc(c.method) + '</p><ul style="font-size:14px">' + c.pushes.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><p class="note">After a loss: ' + esc(c.afterLoss) + ' Hates: ' + esc(c.hates) + '</p></details></div>';
+  return '<div class="card" style="margin:12px 0;max-width:62ch"><div class="note">Your coach</div><h3 style="margin:.1em 0">' + esc(c.name + ', ' + c.title) + '</h3><p style="font-size:14px">' + esc(c.temper) + '</p><p class="note">' + esc(c.born) + ' An original character: not, and not speaking for, either player.</p><details><summary>How ' + esc(c.name) + ' coaches</summary><p style="font-size:14px">' + esc(c.method) + '</p><ul style="font-size:14px">' + c.pushes.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul><p class="note">After a loss: ' + esc(c.afterLoss) + ' Hates: ' + esc(c.hates) + '</p>' + (c.grading ? '<p class="note"><b>Grading:</b> ' + esc(c.grading.note) + '</p>' : '') + '</details>' +
+    (c.grounding ? '<details><summary>What ' + esc(c.name) + ' is built from</summary><ul style="font-size:14px">' + c.grounding.map(g => '<li><b>' + esc(g.player) + ':</b> ' + esc(g.basis) + ' <span class="note">(' + (/^https?:/.test(g.src) ? '<a href="' + esc(g.src) + '" target="_blank" rel="noopener">source</a>' : esc(g.src)) + ')</span></li>').join('') + '</ul><p class="note">Still Chess Lens\'s interpretation, not documented: ' + esc((c.inferred || []).join(', ') || 'nothing') + '. Playstyle comes from both players\' real move choices.</p></details>' : '') + '</div>';
 }
 function coachName() { const L = currentLayer(); const c = L && C.COACHES && C.COACHES[L.id]; return c ? c.name : L ? L.name.replace('The ', 'the ') : 'your coach'; }
 function rowPlayersHTML(p) {
@@ -1162,10 +1163,10 @@ async function hero() {
 /* ---------------- router & init ---------------- */
 function route() {
   let v = (location.hash || '#analyse').slice(1);
-  if (!['analyse', 'report', 'style', 'train', 'games'].includes(v)) v = 'analyse';
+  if (!['analyse', 'report', 'style', 'coach', 'train', 'games'].includes(v)) v = 'analyse';
   document.querySelectorAll('.view').forEach(el => el.classList.toggle('on', el.id === 'v-' + v));
   document.querySelectorAll('nav.tabs a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
-  if (v === 'report') renderReport(); else if (v === 'style') renderStyle(); else if (v === 'train') renderTrain(); else if (v === 'games') renderGames();
+  if (v === 'report') renderReport(); else if (v === 'style') renderStyle(); else if (v === 'coach') renderCoach(); else if (v === 'train') renderTrain(); else if (v === 'games') renderGames();
   window.scrollTo(0, 0);
 }
 async function init() {

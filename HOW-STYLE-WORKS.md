@@ -10,6 +10,8 @@ build overwrites it.
 | `src/core2.js` | You-vs-peers numbers (`aggregate`, `metrics`), the skill map, the **nine styles** (`STYLES`, `styleProfile`) and the **four axes** (`AXIS_SPEC`) |
 | `src/core3.js` | The **16 personality rows** (`PERSONALITIES`), row matching (`rankRows`), layer weights (`layerFor`), the personality test (`scoreTest`), mistake causes, the sacrifice profile |
 | `src/app.js` | The UI, plus the **assignment step** (`gameAxes`, `assignLayer`, `whyLayer`, `LAYER_SKILLS`) |
+| `src/coaches.js` | The 16 coach characters: temperament, voice, method, grading mode, and what each is grounded in (with sources) |
+| `src/coach.js` | The Coach tab: the Analyst (`analystBrief`), the in-browser model (`wakeCoach`, WebLLM) and the built-in fallback (`builtinReply`) |
 | `layers.json` | Weights fitted from each layer's two players, the master average, sacrifice reference numbers (`sacRef`) |
 | `pack.json` | Lesson positions, including each player's "Think like" positions (`kind: "style"`) |
 | `testset.json` | The 32 personality-test positions |
@@ -78,6 +80,13 @@ Plain Stockfish grades every game. No style or layer touches the grading.
      and quiet positions, all fitted on its two players.
    - It is used only after grading: in lessons and game review, when several moves are
      nearly equal, it shows which one those players would pick.
+
+## The coach
+
+The Coach tab pairs two parts, like the Director and the alien in Alien: Isolation:
+- **The Analyst** (`analystBrief`) is plain code. For every message it writes a private brief from the report, recent games and the coaching notebook: facts with numbers, plus directions (follow up on homework; keep it light after a losing run; show a board for the position being discussed). It also saves goals, struggles and available time the player mentions.
+- **The Coach** is the row's character from `coaches.js`, voiced by a small open language model running in the browser (WebLLM over WebGPU): free, no key, nothing leaves the device. Phones get Llama 3.2 1B or Qwen3 1.7B; laptops and desktops get Qwen3 1.7B or 4B (8B on request). If a model does not fit, the next smaller one is tried. Without WebGPU, the built-in coach phrases the same brief with templates.
+- The model only talks: every fact about the player's games comes from the brief. Homework it sets (`HOMEWORK:` lines) goes into the notebook.
 
 ## The 16 rows and their players
 
