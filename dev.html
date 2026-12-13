@@ -31,6 +31,8 @@ input,select{min-height:44px;font-size:16px;border-radius:12px;border:1px solid 
 .msg.me{align-self:flex-end;background:var(--you);color:#fff}
 .msg.co{align-self:flex-start;background:rgba(127,127,127,.12)}
 .msg .board.cb{width:min(320px,70vw);margin-top:8px}
+.msg .lcard{margin:8px 0 0;padding:8px 10px;border-left:3px solid var(--accent);background:rgba(127,127,127,.10);border-radius:0 10px 10px 0;font-size:14px}
+.msg .lcard p{margin:4px 0}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .chips .chip{font-size:13px;padding:6px 10px}
 
@@ -6903,6 +6905,8 @@ function replyPlan(intent, P) {
   if (intent === 'idea') return ['Answer the move they suggested: the engine verdict with its numbers, and whether their reasoning holds.', 'Walk through the likely continuation, saying what the key moves are for.', 'Ask one question that makes them look at the position again.'];
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
+  if (intent === 'teach-card') return ['React to what they asked, in your own voice, in one sentence.', 'Tell them what to look at on the board, without repeating the card.', 'Ask one question about the position.'];
+  if (intent === 'review-card') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Give the one principle behind the better line on the card, without repeating its moves.', 'Ask whether it makes sense or if they have questions.'];
   if (intent === 'teach') return ['Explain the idea in plain words, as you would at the board.', 'Walk through their example on the board: say what each move of the annotated line does and why it works.', 'Give the habit as something to try, not an order.', 'Ask one question about the position on the board.'];
   if (intent === 'openings') return ['Say what the opening numbers in the note show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
   if (intent === 'thought') return ['Bring the topic up yourself, unprompted, as if it has been on your mind.', 'Follow the directions; have an opinion.', 'End with one question to them.'];
@@ -7243,6 +7247,10 @@ function analystBrief(text) {
     const mine = g.recs.filter(r => r.side === g.meta.userColor && !r.forced);
     const worst = mine.slice().sort((a, b) => b.loss - a.loss)[0];
     f('Game to discuss: ' + g.meta.result + ' vs ' + g.meta.oppName + ' (' + (g.meta.oppRating || '?') + '), ' + dateStr(g.meta.endTime) + '.' + (worst && worst.loss >= 8 ? ' Their biggest mistake: move ' + worst.fullmove + ' ' + worst.san + ' (' + worst.cls + ', winning chances ' + Math.round(worst.wpBefore) + '% → ' + Math.round(worst.wpAfter) + '%); the engine preferred ' + C.sanOf(worst.fen, worst.best) + '.' + (worst.allowed && worst.allowed.length ? ' It allowed: ' + worst.allowed.join(', ') + '.' : '') + (worst.best ? ' The better line, annotated: ' + C.annotateLine(worst.fen, (g.evals && g.evals[worst.i] && g.evals[worst.i].pv) || [worst.best], 5) + '.' : '') : ' No big mistakes in it.'));
+    if (worst && worst.loss >= 8) out.card = { rows: [
+      { h: 'The moment', p: 'Move ' + worst.fullmove + ' vs ' + g.meta.oppName + ': you played ' + worst.san + ' (' + worst.cls + '); your winning chances went from ' + Math.round(worst.wpBefore) + '% to ' + Math.round(worst.wpAfter) + '%.' },
+      { h: 'Better', p: C.annotateLine(worst.fen, (g.evals && g.evals[worst.i] && g.evals[worst.i].pv) || [worst.best], 5) + '.' }
+    ].concat(worst.allowed && worst.allowed.length ? [{ h: 'What it allowed', p: worst.allowed.join(', ') + '.' }] : []) };
     if (worst && worst.loss >= 8) { out.show = { fen: worst.fen, orient: g.meta.userColor, arrows: [{ u: worst.uci, c: '#c8372d' }, { u: worst.best, c: '#3a8a3a' }], caption: 'Move ' + worst.fullmove + ': you played ' + worst.san + ' (red); the engine preferred ' + C.sanOf(worst.fen, worst.best) + ' (green).' }; d('A board with this position is shown under your reply. Ask what they were thinking before you explain.'); }
   }
   // (not bare "next" or "plan": "next time I'd play c5" or "my plan was..." are about a position, not a training plan)
@@ -7256,7 +7264,7 @@ function analystBrief(text) {
   // coach raised one. The Analyst supplies the concept, the habit, and an example from their own games.
   if (out.intent !== 'feelings' && !out.ans) {
     const tc = teachTopic(text, s);
-    if (tc) { const T = teachCard(tc, R); if (T) { out.intent = 'teach'; out.teach = T; T.facts.forEach(f); T.dirs.forEach(d); if (T.show) out.show = T.show; } }
+    if (tc) { const T = teachCard(tc, R); if (T) { out.intent = 'teach'; out.teach = T; out.card = T.card; T.facts.forEach(f); T.dirs.forEach(d); if (T.show) out.show = T.show; } }
   }
   out.plan = replyPlan(out.intent, PR);
   saveCoach(s);
@@ -7278,8 +7286,8 @@ function teachTopic(text, s) {
 }
 function teachCard(theme, R) {
   const th = C.THEMES[theme]; if (!th) return null;
-  const facts = ['Concept to teach, ' + theme + ': ' + th[0], 'The habit that builds it: ' + th[1]];
-  const dirs = ['Teach ' + theme + ' as in a lesson: first the idea in plain words (from the concept line), then their own example on the board, saying what each move of the annotated line does, then the habit as something to try. End with one question about the example position.'];
+  const facts = [], rows = [{ h: 'The idea', p: th[0] }];
+  const dirs = ['The card under your reply teaches ' + theme + ' (the idea, a moment from their own games with the line, the habit). In your own voice, in two or three sentences: connect it to what they asked, tell them what to look at on the board, and end with one question about the position. Do not explain the chess yourself and do not invent moves.'];
   let show = null;
   if (R) {
     const ex = [];
@@ -7290,11 +7298,12 @@ function teachCard(theme, R) {
     if (pick) {
       const { g, r } = pick, e = g.evals && g.evals[r.i], best = C.sanOf(r.fen, r.best);
       const line = C.annotateLine(r.fen, (e && e.pv) || [r.best], 6);
-      facts.push('Example from their game vs ' + g.meta.oppName + ' (' + dateStr(g.meta.endTime) + '), move ' + r.fullmove + ': ' + (r.opp.found ? 'they found it, playing ' + r.san : 'they played ' + r.san + ' and missed it; the move was ' + best) + '. The line, annotated: ' + line + '.' + (r.opp.details && r.opp.details.length ? ' What the engine saw: ' + r.opp.details.join('; ') + '.' : ''));
+      rows.push({ h: 'In your game', p: 'vs ' + g.meta.oppName + ' (' + dateStr(g.meta.endTime) + '), move ' + r.fullmove + ': ' + (r.opp.found ? 'you found it with ' + r.san : 'you played ' + r.san + ' and missed it; the move was ' + best) + '. ' + line + '.' + (r.opp.details && r.opp.details.length ? ' ' + r.opp.details.join('; ') + '.' : '') });
       show = { fen: r.fen, orient: g.meta.userColor, arrows: (r.opp.found ? [] : [{ u: r.uci, c: '#c8372d' }]).concat([{ u: r.best, c: '#3a8a3a' }]), caption: theme + ': move ' + r.fullmove + ' vs ' + g.meta.oppName + (r.opp.found ? ', where you found ' + best + '.' : '. You played ' + r.san + ' (red); ' + best + ' (green) was the ' + theme.toLowerCase().split('/')[0] + '.') };
-    } else facts.push('No example of it in their analysed games yet: use a general one only if you name it as general, with no invented moves.');
+    } else facts.push('No example of it in their analysed games yet, so there is no board this time.');
   }
-  return { theme, facts, dirs, show, concept: th[0], habit: th[1] };
+  rows.push({ h: 'The habit', p: th[1] });
+  return { theme, facts, dirs, show, concept: th[0], habit: th[1], card: { rows } };
 }
 
 /* ---- the Coach ---- */
@@ -7344,10 +7353,8 @@ function builtinReply0(c, B, text) {
   if (B.ans && B.intent !== 'feelings') return (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.kind === 'alt' ? B.ans.gm + ' played ' + B.ans.playedSan + ', but ' + B.ans.san + ' is about as good. ' : B.ans.gm + ' played ' + B.ans.playedSan + '; the engine rates ' + B.ans.san + ' lower. ') + 'Why did you choose ' + B.ans.san + '?';
   if (B.noBoard) return 'I can\'t see that position, so I can\'t check the move for you yet. Tap "Go over my last loss" and I\'ll put the board up, or tell me: which game and move number was it?';
   if (B.intent === 'feelings') return '(' + name + ' ' + lcFirst(c.afterLoss) + ') ' + (pick(/^Last/) || '') + ' One thing for the next game: ' + lcFirst(push) + '.';
-  if (B.intent === 'teach' && B.teach) {
-    const T = B.teach, ex = facts.find(x => /^Example from their game/.test(x));
-    return 'Here\'s the idea. ' + T.concept + (ex ? ' ' + toYou(ex.replace(/^Example from their game/, 'An example from your game')).replace(/\bthey\b/g, 'you') : '') + ' The habit: ' + lcFirst(T.habit) + ' Look at the board: what does the green move threaten?';
-  }
+  if (B.intent === 'teach' && B.teach) return 'Here\'s how ' + ({ 'Zugzwang/Zwischenzug': 'the in-between move (zwischenzug)', 'Discovered Attack/Check': 'a discovered attack', 'Fork / Double Attack': 'a fork' }[B.teach.theme] || B.teach.theme.split('/')[0].trim().toLowerCase()) + ' works' + (B.show ? ', with a moment from one of your own games. Look at the board: what does the green move threaten?' : '. Next time it comes up in one of your games, I\'ll show you on the board. Where do you think it could appear for you?');
+  if (B.intent === 'review' && B.card) return 'Let\'s look at the moment that cost you the most in that game. Before I say anything: what were you thinking there?';
   if (B.intent === 'review') return (pick(/^Game to discuss/) || 'I need an analysed game to look at.') + ' What were you thinking at that moment?';
   if (B.intent === 'openings') return (pick(/^Openings/) || 'I don\'t have enough games per opening yet.') + ' ' + (pick(/^Openings Chess.com/) || '');
   if (B.intent === 'plan') {
@@ -7396,7 +7403,8 @@ function archiveChat(s) {
 })();
 function briefText(B, known) {
   const facts = known ? B.facts.filter(x => !known.has(x)) : B.facts;
-  return '[Analyst note for this reply, private]' + (facts.length ? '\nFacts:\n- ' + facts.join('\n- ') : '') + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (follow in order, one or two sentences per step):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
+  const card = B.card ? '\nThe app shows the player a card under your reply, with the board (do not repeat it, re-explain it or change its moves):\n' + B.card.rows.map(r => '  ' + r.h + ': ' + r.p).join('\n') : '';
+  return '[Analyst note for this reply, private]' + (facts.length ? '\nFacts:\n- ' + facts.join('\n- ') : '') + card + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (private: follow it in order, one or two sentences per step, but write it as natural speech, with no numbers, lists or bold):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
 }
 /* ---- the model's memory of this conversation ----
    The model keeps what it has already read (its "KV cache") between replies, but only if the next request starts
@@ -7481,12 +7489,15 @@ async function coachSay0(tc, text, opening) {
   }
   if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
   if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.thought ? 'thought' : 'checkin'; B.say = opening.say || null; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(opening.thought ? 'thought' : 'checkin', coachState().player); }
+  if (COACH.context) B.card = null; // a played game's debrief has its own facts
+  if (B.card && (B.intent === 'teach' || B.intent === 'review')) B.plan = replyPlan(B.intent + '-card', coachState().player);
   const s2 = coachState(); s2.lastSession = Date.now();
-  const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null, topic: topicOf(B, text, opening) };
+  const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null, card: B.card || null, topic: topicOf(B, text, opening) };
   s2.chat.push(entry); saveCoach(s2);
   renderCoachLog();
+  let finish = null;
   for (let attempt = 0; ; attempt++) {
-  let got = 0, promptChars = 0, finish = null;
+  let got = 0, promptChars = 0; finish = null;
   try {
     if (COACH.status === 'ready' && COACH.engine) {
       entry.text = '';
@@ -7496,7 +7507,8 @@ async function coachSay0(tc, text, opening) {
       fitConvo(cv, userMsg, lim);
       const messages = [{ role: 'system', content: cv.sys }].concat(cv.msgs, [userMsg]);
       promptChars = messages.reduce((a, m) => a + m.content.length, 0);
-      const req = { messages, stream: true, temperature: 0.7, max_tokens: lim.out };
+      // when a card carries the chess, the coach only frames it: a short reply, sooner
+      const req = { messages, stream: true, temperature: 0.7, max_tokens: B.card ? Math.min(lim.out, 220) : lim.out };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
       if (!cpu) req.stream_options = { include_usage: true };
       const t0 = performance.now(); let tFirst = 0, raw = '', usage = null;
@@ -7526,7 +7538,8 @@ async function coachSay0(tc, text, opening) {
     break;
   }
   }
-  entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  // the chat shows plain speech: no thinking tags, no markdown bold or headings
+  entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').trim();
   // small models run long: if the reply was cut off mid-sentence, end it at the last full sentence
   if (COACH.status === 'ready' && finish === 'length' && !/^HOMEWORK:/m.test(entry.text) && entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
   const hw = /^HOMEWORK:\s*(.+)$/m.exec(entry.text);
@@ -7541,11 +7554,11 @@ async function coachSay0(tc, text, opening) {
 
 /* ---- the Coach view ---- */
 function updCoachStatus() { const el = $('#coachStatus'); if (el) el.textContent = COACH.msg || speedNote(); const a = $('#coachAdvice'); if (a) { const t = sizeAdvice(); a.textContent = t; a.hidden = !t; } }
-function updLastBubble(t) { const els = document.querySelectorAll('#coachLog .msg.co .tx'); const el = els[els.length - 1]; if (el) el.textContent = t.replace(/<think>[\s\S]*?(<\/think>|$)/g, ''); }
+function updLastBubble(t) { const els = document.querySelectorAll('#coachLog .msg.co .tx'); const el = els[els.length - 1]; if (el) el.textContent = t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/\*\*/g, '').trimStart(); }
 function renderCoachLog() {
   const log = $('#coachLog'); if (!log) return;
   const s = coachState(), tc = theCoach();
-  log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
+  log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? '<div class="lcard">' + m.card.rows.map(r => '<p><b>' + esc(r.h) + '.</b> ' + esc(r.p) + '</p>').join('') + '</div>' : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
   log.querySelectorAll('.board.cb').forEach(el => { const m = s.chat[+el.dataset.i]; const b = Board(el); b.set(m.show.fen, { orient: m.show.orient, arrows: m.show.arrows }); });
   log.scrollTop = log.scrollHeight;
   const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
