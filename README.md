@@ -12,4 +12,4 @@ Stockfish is free software (GPLv3) by the Stockfish developers; the browser buil
 
 ## Editing
 
-The source is in `src/`; `python3 build.py` rebuilds `index.html` from it (don't edit `index.html` directly). How the nine styles and the personality layer are worked out, and where to change them: [HOW-STYLE-WORKS.md](HOW-STYLE-WORKS.md). Scripts that built the master-game data are in `tools/`.
+The source is in `src/`; `python3 build.py` rebuilds `index.html` from it (don't edit `index.html` directly). How the nine styles and the personality layer are worked out, and where to change them: [HOW-STYLE-WORKS.md](HOW-STYLE-WORKS.md). What a player needs from the coaches, and how to test them: [COACH-BRIEF.md](COACH-BRIEF.md). Scripts that built the master-game data are in `tools/`.

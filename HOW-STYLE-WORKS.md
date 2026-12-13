@@ -87,6 +87,8 @@ Plain Stockfish grades every game. No style or layer touches the grading.
 
 ## The coach
 
+**Before designing or testing anything here, read `COACH-BRIEF.md`**: what a real player thinks about during a game, the questions they ask, what they need from a coach, and test positions to judge the coach against.
+
 The Coach tab pairs two parts, like the Director and the alien in Alien: Isolation:
 - **The Analyst** (`analystBrief`) is plain code. For every message it writes a private brief from the report, recent games and the coaching notebook: facts with numbers, plus directions (follow up on homework; keep it light after a losing run; show a board for the position being discussed). It also saves goals, struggles and available time the player mentions.
 - **The Coach** is the row's character from `coaches.js`, voiced by a small open language model running in the browser (WebLLM over WebGPU): free, no key, nothing leaves the device. Phones get Llama 3.2 1B or Qwen3 1.7B; laptops with built-in graphics get Qwen3 1.7B; a graphics card of its own or Apple silicon gets Qwen3 4B (8B on request) (`coachDevice`). If a model does not fit, the next smaller one is tried. Without WebGPU, a CPU model (wllama) or the built-in coach (templates) takes over.
