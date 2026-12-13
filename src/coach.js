@@ -119,7 +119,7 @@ function replyPlan(intent, P) {
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
   if (intent === 'greet') return ['Greet them in your own voice, in one or two sentences.', 'Ask what they want to work on today.'];
-  if (intent === 'teach-card') return ['Why it matters for them, in your own voice (one sentence).', 'One question about the board (one sentence).'];
+  if (intent === 'teach-card') return ['Why this idea matters for them, in your own voice (one or two sentences, no question).'];
   if (intent === 'review-card') return ['If they already said what they were thinking, answer that; otherwise ask what they were thinking at that moment (one sentence).', 'The one principle behind the better line on the card, in plain words, without listing its moves (one sentence).'];
   if (intent === 'teach') return ['Explain the idea in plain words, as you would at the board.', 'Walk through their example on the board: say what each move of the annotated line does and why it works.', 'Give the habit as something to try, not an order.', 'Ask one question about the position on the board.'];
   if (intent === 'openings') return ['Say what the opening numbers in the note show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
@@ -532,8 +532,11 @@ function teachCard(theme, R) {
     } else facts.push('No example of it in their analysed games yet, so there is no board this time.');
   }
   rows.push({ h: 'The habit', p: th[1] });
+  // the question at the end is the app's, about the real move: small models copy examples and get moves wrong
   const key = show ? (rows[1].p.match(/(?:with|was) ([^ .;]+)/) || [])[1] : null;
-  dirs.push('The card under your reply teaches ' + theme + '. Write two short sentences, as speech. First, in your own voice, why this idea matters for them. Second, ' + (key ? 'point them at the board and ask one question about ' + key + ' (say the move as written).' : 'ask where they think it could turn up in their own games.') + ' Do not repeat their question and do not explain the chess yourself. The shape, on another topic: "Forks win more games at your level than anything fancy. Look at the board: after Nd5, which two pieces are attacked?"');
+  const ask = { 'Pin': 'which piece is pinned, and to what?', 'Fork / Double Attack': 'which two pieces does it hit?', 'Skewer': 'what stands behind the piece it attacks?', 'Discovered Attack/Check': 'whose line opens up, and what does it hit?', 'Hanging Piece': 'what was left undefended?', 'Zugzwang/Zwischenzug': 'what was the "automatic" move, and why does this one come first?', 'Back Rank': 'where can the king go?', 'Removal of the Defender': 'what was that piece defending?', 'Trapped Piece': 'where can the piece go?' }[theme] || 'what does it threaten?';
+  rows.push(key ? { h: 'Your turn', p: 'Look at the board: after ' + key + ', ' + ask } : { h: 'Your turn', p: 'Where do you think this could turn up in your own games?' });
+  dirs.push('The card under your reply teaches ' + theme + ' and ends with a question for them. Write one or two short sentences in your own voice about why this idea matters for them. Do not ask a question yourself, do not repeat their question, and do not explain the chess.');
   return { theme, facts, dirs, show, concept: th[0], habit: th[1], card: { rows } };
 }
 
@@ -553,7 +556,7 @@ function toYou(x) {
 const lcFirst = x => x ? x.charAt(0).toLowerCase() + x.slice(1) : x;
 function builtinReply(c, B, text) {
   const r0 = builtinReply0(c, B, text);
-  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) || (B.intent === 'thought' && B.say) ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
+  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) || (B.intent === 'thought' && B.say) || (B.card && B.intent === 'teach') ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
 }
 function builtinReply0(c, B, text) {
   const name = c.name, facts = B.facts, push = c.pushes[(coachState().chat.length / 2 | 0) % c.pushes.length];
@@ -585,7 +588,7 @@ function builtinReply0(c, B, text) {
   if (B.ans && B.intent !== 'feelings') return (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.kind === 'alt' ? B.ans.gm + ' played ' + B.ans.playedSan + ', but ' + B.ans.san + ' is about as good. ' : B.ans.gm + ' played ' + B.ans.playedSan + '; the engine rates ' + B.ans.san + ' lower. ') + 'Why did you choose ' + B.ans.san + '?';
   if (B.noBoard) return 'I can\'t see that position, so I can\'t check the move for you yet. Tap "Go over my last loss" and I\'ll put the board up, or tell me: which game and move number was it?';
   if (B.intent === 'feelings') return '(' + name + ' ' + lcFirst(c.afterLoss) + ') ' + (pick(/^Last/) || '') + ' One thing for the next game: ' + lcFirst(push) + '.';
-  if (B.intent === 'teach' && B.teach) return 'Here\'s how ' + ({ 'Zugzwang/Zwischenzug': 'the in-between move (zwischenzug)', 'Discovered Attack/Check': 'a discovered attack', 'Fork / Double Attack': 'a fork' }[B.teach.theme] || B.teach.theme.split('/')[0].trim().toLowerCase()) + ' works' + (B.show ? ', with a moment from one of your own games. Look at the board: what does the green move threaten?' : '. Next time it comes up in one of your games, I\'ll show you on the board. Where do you think it could appear for you?');
+  if (B.intent === 'teach' && B.teach) return 'Here\'s how ' + ({ 'Zugzwang/Zwischenzug': 'the in-between move (zwischenzug)', 'Discovered Attack/Check': 'a discovered attack', 'Fork / Double Attack': 'a fork' }[B.teach.theme] || B.teach.theme.split('/')[0].trim().toLowerCase()) + ' works' + (B.show ? ', with a moment from one of your own games.' : '. When it comes up in one of your games, I\'ll show you on the board.');
   if (B.intent === 'review' && B.card) return 'Let\'s look at the moment that cost you the most in that game. Before I say anything: what were you thinking there?';
   if (B.intent === 'review') return (pick(/^Game to discuss/) || 'I need an analysed game to look at.') + ' What were you thinking at that moment?';
   if (B.intent === 'openings') return (pick(/^Openings/) || 'I don\'t have enough games per opening yet.') + ' ' + (pick(/^Openings Chess.com/) || '');
