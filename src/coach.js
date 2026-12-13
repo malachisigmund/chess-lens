@@ -119,8 +119,8 @@ function replyPlan(intent, P) {
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
   if (intent === 'greet') return ['Greet them in your own voice, in one or two sentences.', 'Ask what they want to work on today.'];
-  if (intent === 'teach-card') return ['React to what they asked, in your own voice, in one sentence.', 'Tell them what to look at on the board, without repeating the card.', 'Ask one question about the position.'];
-  if (intent === 'review-card') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Give the one principle behind the better line on the card, without repeating its moves.', 'Ask whether it makes sense or if they have questions.'];
+  if (intent === 'teach-card') return ['Why it matters for them, in your own voice (one sentence).', 'One question about the board (one sentence).'];
+  if (intent === 'review-card') return ['If they already said what they were thinking, answer that; otherwise ask what they were thinking at that moment (one sentence).', 'The one principle behind the better line on the card, in plain words, without listing its moves (one sentence).'];
   if (intent === 'teach') return ['Explain the idea in plain words, as you would at the board.', 'Walk through their example on the board: say what each move of the annotated line does and why it works.', 'Give the habit as something to try, not an order.', 'Ask one question about the position on the board.'];
   if (intent === 'openings') return ['Say what the opening numbers in the note show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
   if (intent === 'thought') return ['Bring the topic up yourself, unprompted, as if it has been on your mind.', 'Follow the directions; have an opinion.', 'End with one question to them.'];
@@ -485,7 +485,15 @@ function analystBrief(text) {
   // coach raised one. The Analyst supplies the concept, the habit, and an example from their own games.
   if (out.intent !== 'feelings' && !out.ans) {
     const tc = teachTopic(text, s);
-    if (tc) { const T = teachCard(tc, R); if (T) { out.intent = 'teach'; out.teach = T; out.card = T.card; T.facts.forEach(f); T.dirs.forEach(d); if (T.show) out.show = T.show; } }
+    if (tc) {
+      const T = teachCard(tc, R);
+      if (T) {
+        out.intent = 'teach'; out.teach = T; out.card = T.card; if (T.show) out.show = T.show;
+        // a lesson is about this one idea: drop topic facts picked up by keywords, keep only mood warnings
+        out.facts = out.facts.filter(x => out.profile.includes(x)); out.directions = out.directions.filter(x => /tilt|in a row|how they feel/i.test(x));
+        T.facts.forEach(f); T.dirs.forEach(d);
+      }
+    }
   }
   out.plan = replyPlan(out.intent, PR);
   saveCoach(s);
@@ -508,7 +516,7 @@ function teachTopic(text, s) {
 function teachCard(theme, R) {
   const th = C.THEMES[theme]; if (!th) return null;
   const facts = [], rows = [{ h: 'The idea', p: th[0] }];
-  const dirs = ['The card under your reply teaches ' + theme + ' (the idea, a moment from their own games with the line, the habit). In your own voice, in two or three sentences: connect it to what they asked, tell them what to look at on the board, and end with one question about the position. Do not explain the chess yourself and do not invent moves.'];
+  const dirs = [];
   let show = null;
   if (R) {
     const ex = [];
@@ -524,6 +532,8 @@ function teachCard(theme, R) {
     } else facts.push('No example of it in their analysed games yet, so there is no board this time.');
   }
   rows.push({ h: 'The habit', p: th[1] });
+  const key = show ? (rows[1].p.match(/(?:with|was) ([^ .;]+)/) || [])[1] : null;
+  dirs.push('The card under your reply teaches ' + theme + '. Write two short sentences, as speech. First, in your own voice, why this idea matters for them. Second, ' + (key ? 'point them at the board and ask one question about ' + key + ' (say the move as written).' : 'ask where they think it could turn up in their own games.') + ' Do not repeat their question and do not explain the chess yourself. The shape, on another topic: "Forks win more games at your level than anything fancy. Look at the board: after Nd5, which two pieces are attacked?"');
   return { theme, facts, dirs, show, concept: th[0], habit: th[1], card: { rows } };
 }
 
