@@ -193,5 +193,29 @@ const COACHES = {
     grounding: [{"player": "Eric Hansen", "basis": "Chessbrah streams: fast chess, banter and entertainment.", "src": "https://www.chess.com/member/hansen"}, {"player": "Aron Nimzowitsch", "basis": "My System: prophylaxis, overprotection and blockade, and questioning accepted rules.", "src": "Nimzowitsch, My System"}],
     inferred: ["voice", "afterLoss", "grading"] }
 };
+// How each coach teaches a moment from your games (the review walkthrough and lesson cards in coach.js).
+// How a coach thinks (feel or calculation), what it leads with (the king or the pieces) and its tone come from the
+// row's poles (lensFor in coach.js). These are each coach's own: reveal ('try': you find the better move yourself
+// first; 'show': it shows, then asks), the question it asks before the answer, and what it has you do after,
+// each taken from its method above.
+const LESSONS = {
+  anaconda: { reveal: 'try', ask: 'Before we look at your move: what did they want here?', close: 'After the better move, what do they want next? Name it, and the quiet move that takes it away.' },
+  artist: { reveal: 'show', ask: 'How did this position feel when you played it?', close: 'Picture the position after the better move: where does each of your pieces belong, and which one is sulking?' },
+  assassin: { reveal: 'show', ask: 'Stop the clock here. What were you preparing?', close: 'Play it through again in your head, slowly: their reply first, then your blow. Calm first, then strike.' },
+  caveman: { reveal: 'try', ask: 'Quick, gut answer: what did you go for here?', tryPrompt: 'Ten seconds, gut call: find a better move than {mine}.', close: 'Good gamble or bad gamble? Say which in one line, and what you would bet on next time.' },
+  grappler: { reveal: 'try', ask: 'What was their best idea here, and did you take it away?', close: 'Now play their side: after the better move, what is their best try, and how do you smother it?' },
+  inventor: { reveal: 'try', ask: 'In one sentence: what was your plan with this move?', close: 'Turn it into a rule you will remember, in your own words, one sentence. Mine is the habit above.' },
+  jester: { reveal: 'try', ask: 'Here is a riddle: one move is much better than yours. What did you see instead?', tryPrompt: 'The riddle: there is a better move than {mine} hiding here. Find it.', close: 'Now make it a trap: after the better move, what mistake would you be hoping they make?' },
+  machine: { reveal: 'try', ask: 'Which line did you calculate here?', tryPrompt: 'Find a better move than {mine}, and calculate it to the end before you play it.', close: 'Write the better line down, move by move, to the end, and check each of their moves for the best reply.' },
+  madscientist: { reveal: 'try', ask: 'What was the experiment with this move?', close: 'Run the experiment again: play your move on the board and watch exactly how they answer it.' },
+  magician: { reveal: 'try', ask: 'What did you see here, and how far did you calculate it?', tryPrompt: 'Find a better move than {mine}, and check their best reply before you play it.', close: 'Next time your heart speeds up in a position like this, slow down: their best reply first, then decide.' },
+  mastermind: { reveal: 'show', ask: 'Why this move? Give me your reasoning.', close: 'Is this a one-off or a pattern in your games? Find one more example before we talk again.' },
+  professor: { reveal: 'show', ask: 'What was your plan in this position?', close: 'Explain the idea back to me in your own words, as if you were teaching a friend.' },
+  romantic: { reveal: 'show', ask: 'What were you dreaming of with this move?', close: 'Beauty only counts if it works: play the better line through on the board and see it hold.' },
+  swindler: { reveal: 'try', ask: 'What problem were you setting them here?', close: 'And if you had been worse here, what question would you have asked them? Find one move that makes them think.' },
+  technician: { reveal: 'show', ask: 'Annotate it first: what did you think was going on here?', close: 'Write one line in your notes: the moment, the mistake, the rule. We will check it against your next games.' },
+  wildcard: { reveal: 'try', ask: 'How were you feeling when you played this?', close: 'Question the rule for a moment: when would your move have been the right one? Knowing that is knowing the rule.' }
+};
+for (const k in LESSONS) if (COACHES[k]) COACHES[k].lesson = LESSONS[k];
 (G.Core = G.Core || {}).COACHES = COACHES;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -33,6 +33,10 @@ input,select{min-height:44px;font-size:16px;border-radius:12px;border:1px solid 
 .msg .board.cb{width:min(320px,70vw);margin-top:8px}
 .msg .lcard{margin:8px 0 0;padding:8px 10px;border-left:3px solid var(--accent);background:rgba(127,127,127,.10);border-radius:0 10px 10px 0;font-size:14px}
 .msg .lcard p{margin:4px 0}
+.lcard{margin:8px 0 0;padding:8px 10px;border-left:3px solid var(--accent);background:rgba(127,127,127,.10);border-radius:0 10px 10px 0}
+.lcard p{margin:6px 0;line-height:1.45}
+button.term{all:unset;cursor:pointer;border-bottom:1px dotted currentColor}
+.termdef{margin:2px 0 8px 12px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .chips .chip{font-size:13px;padding:6px 10px}
 
@@ -4826,7 +4830,7 @@ function annotateLine(fen, pv, max) {
     const net = materialAfter(before, pv.slice(pv.indexOf(u), pv.indexOf(u) + 3), 3);
     if (/#/.test(m.san)) note = 'checkmate';
     else if (m.captured && prevCaptured && m.to === prevTo) note = 'recapturing';
-    else if (net <= -2 && !/O-O/.test(m.san)) note = m.captured ? 'giving the ' + NAME[m.piece] + ' for ' + (m.captured === 'p' ? 'a pawn' : 'the ' + NAME[m.captured]) : 'offering the ' + NAME[m.piece];
+    else if (net <= -2 && !/O-O/.test(m.san) && m.piece !== 'k') note = m.captured ? 'giving the ' + NAME[m.piece] + ' for ' + (m.captured === 'p' ? 'a pawn' : 'the ' + NAME[m.captured]) : 'offering the ' + NAME[m.piece];
     else if (m.captured) note = (VAL[m.captured] >= 5 ? 'snapping up the ' : 'taking the ') + NAME[m.captured];
     if (!note || /recapturing|taking/.test(note)) {
       const t = newThreats(before, u);
@@ -5524,7 +5528,575 @@ const COACHES = {
     grounding: [{"player": "Eric Hansen", "basis": "Chessbrah streams: fast chess, banter and entertainment.", "src": "https://www.chess.com/member/hansen"}, {"player": "Aron Nimzowitsch", "basis": "My System: prophylaxis, overprotection and blockade, and questioning accepted rules.", "src": "Nimzowitsch, My System"}],
     inferred: ["voice", "afterLoss", "grading"] }
 };
+// How each coach teaches a moment from your games (the review walkthrough and lesson cards in coach.js).
+// How a coach thinks (feel or calculation), what it leads with (the king or the pieces) and its tone come from the
+// row's poles (lensFor in coach.js). These are each coach's own: reveal ('try': you find the better move yourself
+// first; 'show': it shows, then asks), the question it asks before the answer, and what it has you do after,
+// each taken from its method above.
+const LESSONS = {
+  anaconda: { reveal: 'try', ask: 'Before we look at your move: what did they want here?', close: 'After the better move, what do they want next? Name it, and the quiet move that takes it away.' },
+  artist: { reveal: 'show', ask: 'How did this position feel when you played it?', close: 'Picture the position after the better move: where does each of your pieces belong, and which one is sulking?' },
+  assassin: { reveal: 'show', ask: 'Stop the clock here. What were you preparing?', close: 'Play it through again in your head, slowly: their reply first, then your blow. Calm first, then strike.' },
+  caveman: { reveal: 'try', ask: 'Quick, gut answer: what did you go for here?', tryPrompt: 'Ten seconds, gut call: find a better move than {mine}.', close: 'Good gamble or bad gamble? Say which in one line, and what you would bet on next time.' },
+  grappler: { reveal: 'try', ask: 'What was their best idea here, and did you take it away?', close: 'Now play their side: after the better move, what is their best try, and how do you smother it?' },
+  inventor: { reveal: 'try', ask: 'In one sentence: what was your plan with this move?', close: 'Turn it into a rule you will remember, in your own words, one sentence. Mine is the habit above.' },
+  jester: { reveal: 'try', ask: 'Here is a riddle: one move is much better than yours. What did you see instead?', tryPrompt: 'The riddle: there is a better move than {mine} hiding here. Find it.', close: 'Now make it a trap: after the better move, what mistake would you be hoping they make?' },
+  machine: { reveal: 'try', ask: 'Which line did you calculate here?', tryPrompt: 'Find a better move than {mine}, and calculate it to the end before you play it.', close: 'Write the better line down, move by move, to the end, and check each of their moves for the best reply.' },
+  madscientist: { reveal: 'try', ask: 'What was the experiment with this move?', close: 'Run the experiment again: play your move on the board and watch exactly how they answer it.' },
+  magician: { reveal: 'try', ask: 'What did you see here, and how far did you calculate it?', tryPrompt: 'Find a better move than {mine}, and check their best reply before you play it.', close: 'Next time your heart speeds up in a position like this, slow down: their best reply first, then decide.' },
+  mastermind: { reveal: 'show', ask: 'Why this move? Give me your reasoning.', close: 'Is this a one-off or a pattern in your games? Find one more example before we talk again.' },
+  professor: { reveal: 'show', ask: 'What was your plan in this position?', close: 'Explain the idea back to me in your own words, as if you were teaching a friend.' },
+  romantic: { reveal: 'show', ask: 'What were you dreaming of with this move?', close: 'Beauty only counts if it works: play the better line through on the board and see it hold.' },
+  swindler: { reveal: 'try', ask: 'What problem were you setting them here?', close: 'And if you had been worse here, what question would you have asked them? Find one move that makes them think.' },
+  technician: { reveal: 'show', ask: 'Annotate it first: what did you think was going on here?', close: 'Write one line in your notes: the moment, the mistake, the rule. We will check it against your next games.' },
+  wildcard: { reveal: 'try', ask: 'How were you feeling when you played this?', close: 'Question the rule for a moment: when would your move have been the right one? Knowing that is knowing the rule.' }
+};
+for (const k in LESSONS) if (COACHES[k]) COACHES[k].lesson = LESSONS[k];
 (G.Core = G.Core || {}).COACHES = COACHES;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* Chess Lens explainer: the "why" behind a move, in plain words, for a player around 800-1500.
+   Pure functions on the board (chess.js + Core): no engine calls here. The caller runs Stockfish and passes in the
+   lines; everything said is read off those lines and the board, so it cannot be invented.
+
+   compareMoves(fen, mine, better)  your move and the better one side by side: what each leads to (captures in
+                                    order and the net result, pieces chased to bad squares, the kings), the
+                                    mechanism that decides it, how big the gap is, and the habit that catches it
+   scan(fen)                        what is on the board right now: their threats, your chances, loose pieces, the
+                                    kings: the "checks, captures, threats" look before a move
+   triggers(fen)                    tactic time or keep-it-simple time, and the signs that say so
+   judgeIntent(key, cmp)            was the reason behind the move sound, and where did it go wrong
+   GLOSSARY / explainTerm(word)     chess words in plain language
+
+   See COACH-BRIEF.md for why these exist. Each coach (src/coaches.js, lens) decides how to teach the result. */
+(function (G) {
+'use strict';
+const C = G.Core;
+const { VAL, NAME, load, tryMove, balance, kingSq, att, other, fOf, rOf, sq, withTurn, features } = C;
+const SIDE = { w: 'White', b: 'Black' };
+const nm = t => NAME[t];
+const art = t => (t === 'p' ? 'a pawn' : 'a ' + NAME[t]);
+const the = t => 'the ' + NAME[t];
+function between(a, b) {
+  const fa = fOf(a), ra = rOf(a), fb = fOf(b), rb = rOf(b);
+  if (!(fa === fb || ra === rb || Math.abs(fa - fb) === Math.abs(ra - rb))) return null;
+  const df = Math.sign(fb - fa), dr = Math.sign(rb - ra), out = [];
+  let f = fa + df, r = ra + dr;
+  while (f !== fb || r !== rb) { out.push(sq(f, r)); f += df; r += dr; }
+  return out;
+}
+const SLIDE = { b: [[1, 1], [1, -1], [-1, 1], [-1, -1]], r: [[1, 0], [-1, 0], [0, 1], [0, -1]] };
+SLIDE.q = SLIDE.b.concat(SLIDE.r);
+// squares a piece on s attacks (sliders stop at the first piece)
+function attacksFrom(ch, s) {
+  const p = ch.get(s); if (!p) return [];
+  const f = fOf(s), r = rOf(s), out = [];
+  if (SLIDE[p.type]) {
+    for (const [df, dr] of SLIDE[p.type]) { let ff = f + df, rr = r + dr; while (ff >= 0 && ff < 8 && rr >= 0 && rr < 8) { const t = sq(ff, rr); out.push(t); if (ch.get(t)) break; ff += df; rr += dr; } }
+  } else if (p.type === 'n') {
+    for (const [df, dr] of [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]]) { const t = sq(f + df, r + dr); if (t) out.push(t); }
+  } else if (p.type === 'p') {
+    const d = p.color === 'w' ? 1 : -1; for (const df of [-1, 1]) { const t = sq(f + df, r + d); if (t) out.push(t); }
+  } else if (p.type === 'k') {
+    for (let df = -1; df <= 1; df++) for (let dr = -1; dr <= 1; dr++) if (df || dr) { const t = sq(f + df, r + dr); if (t) out.push(t); }
+  }
+  return out;
+}
+// is the piece on s worth taking for side `by`? (undefended, or attacked by something cheaper)
+function takeable(ch, s, by) {
+  const p = ch.get(s); if (!p || p.type === 'k') return false;
+  const a = att(ch, s, by); if (!a.length) return false;
+  const def = att(ch, s, p.color).length;
+  return !def || Math.min(...a.map(x => VAL[ch.get(x).type])) < VAL[p.type];
+}
+// a square's quality for a minor piece: on the rim or back home is passive; central and free is active
+function squareWord(ch, s) {
+  const p = ch.get(s); if (!p) return '';
+  const f = fOf(s), r = rOf(s), home = p.color === 'w' ? 0 : 7, second = p.color === 'w' ? 1 : 6;
+  const moves = attacksFrom(ch, s).filter(t => { const q = ch.get(t); return !q || q.color !== p.color; }).length;
+  if (p.type === 'n' && (f === 0 || f === 7)) return 'out on the edge';
+  if ((p.type === 'n' || p.type === 'b') && (r === home || r === second) && moves <= 3) return 'back home, doing little';
+  if (moves <= 2) return 'boxed in';
+  if (f >= 2 && f <= 5 && r >= 2 && r <= 5 && moves >= 5) return 'on a strong central square';
+  return '';
+}
+const sideWord = (who, me) => who === me ? 'you' : 'they';
+const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+const lc = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : s;
+
+/* ---- one line, told as a story ----
+   Plays `first` then the engine's continuation. Records captures in order (who took what), checks, pieces chased
+   (attacked, then moved: to where, and what kind of square), and the net material for the mover at the end. */
+function lineStory(fen, first, pv, n) {
+  const ch = load(fen); if (!ch) return null;
+  const me = ch.turn(), b0 = balance(ch, me);
+  const plies = [first].concat(pv || []).slice(0, n || 7);
+  const deep = (() => { const d = load(fen); const all = [first].concat(pv || []).slice(0, 12); let k = -1; for (let i = 0; i < all.length; i++) { const b = balance(d, me); if (!tryMove(d, all[i])) break; if (k < 0 && balance(d, me) !== b && i >= 3) k = i; } return { net: balance(d, me) - b0, at: k, moves: all, fen: d.fen() }; })();
+  const ev = [], caps = [], chased = [];
+  let prev = null;
+  for (let i = 0; i < plies.length; i++) {
+    const who = ch.turn();
+    const before = ch.fen();
+    const m = tryMove(ch, plies[i]); if (!m) break;
+    const e = { i, who, san: m.san, piece: m.piece, from: m.from, to: m.to, captured: m.captured || null, check: /[+#]/.test(m.san), mate: /#/.test(m.san), before };
+    // what this move newly attacks (worth taking)
+    e.hits = attacksFrom(ch, m.to).filter(t => { const q = ch.get(t); return q && q.color !== who && q.type !== 'k' && takeable(ch, t, who); });
+    if (m.captured) caps.push({ who, piece: m.piece, captured: m.captured, sq: m.to, i });
+    // a piece that was just attacked moves away: it was chased
+    if (prev && prev.hits && prev.hits.includes(m.from) && !m.captured) chased.push({ who, piece: m.piece, from: m.from, to: m.to, by: prev, word: squareWord(ch, m.to), i });
+    ev.push(e); prev = e;
+  }
+  // the story's captures are the forcing sequence near the start (a capture in the first three plies and those
+  // that follow it closely); later trades are the engine tidying up, not the point
+  let story = [];
+  if (caps.length && caps[0].i <= 2) { story = [caps[0]]; for (const c of caps.slice(1)) { if (c.i - story[story.length - 1].i <= 2) story.push(c); else break; } }
+  const cut = story.length ? story[story.length - 1].i : -1;
+  const chk = load(fen); for (let i = 0; i <= cut; i++) tryMove(chk, plies[i]);
+  const net = story.length ? balance(chk, me) - b0 : 0;
+  const F = features(ch.fen());
+  return { me, ev, caps: story, allCaps: caps, chased, net, deep, end: ch.fen(), F, Fd: features(deep.fen) };
+}
+function capWords(st) {
+  // "you take their queen, they take yours back, you take the knight"
+  return st.caps.slice(0, 5).map(c => {
+    const you = c.who === st.me;
+    return (you ? 'you take their ' : 'they take your ') + nm(c.captured) + (c.piece === 'p' ? ' with a pawn' : '');
+  }).join(', ');
+}
+// material in words a player counts in (pawn 1, piece 3, rook 5, queen 9)
+function matSay(n) { n = Math.abs(n); return n >= 9 ? 'a queen\'s worth' : n >= 6 ? 'a rook and more' : n === 5 ? 'a rook\'s worth' : n === 4 ? 'a piece and a pawn' : n === 3 ? 'a piece' : n === 2 ? 'two pawns\' worth' : 'a pawn'; }
+function netWords(net) {
+  if (!net) return 'material ends up level';
+  const w = matSay(net);
+  return net > 0 ? 'you come out ' + w + ' up' : 'you come out ' + w + ' down';
+}
+// a sentence for what a line does, for a player who thinks in plans, not engine numbers
+function storyText(st, who) {
+  if (!st) return '';
+  const bits = [];
+  if (st.ev[0] && st.ev[0].mate) return st.ev[0].san + ' is checkmate.';
+  if (st.caps.length) bits.push(cap(capWords(st)) + ': ' + netWords(st.net) + (st.deep && st.deep.net !== st.net && Math.abs(st.deep.net - st.net) >= 2 ? ', but by the end of the line ' + netWords(st.deep.net).replace('you come out', 'you are') : '') + '.');
+  for (const c of (st.caps.length ? [] : st.chased.filter(c => c.i <= 3)).slice(0, 2)) {
+    const mine = c.who === st.me;
+    bits.push('After ' + c.by.san + ', ' + (mine ? 'your ' : 'their ') + nm(c.piece) + ' is attacked and has to move, to ' + c.to + (c.word ? ', ' + c.word : '') + '.');
+  }
+  if (!bits.length) {
+    const r = st.ev[1];
+    if (r) bits.push('Their best answer is ' + r.san + '.');
+  }
+  return bits.join(' ');
+}
+
+/* ---- the mechanism: what decides the difference ----
+   Read off the board after your move and their best reply. Kinds, most decisive first:
+   mate, guarded (you moved onto a square they guard), opened (your move opened a line for them: the piece you moved
+   was shielding something), discovered (their reply uncovers an attack), fork, hanging (your move left a piece
+   unprotected), missed-capture (the better move simply took something), tempo (the better move chases their pieces
+   to worse squares), king (the better move keeps your king safer), check-answer (when in check, a king move or a
+   capture was better than a block). */
+function mechanism(fen, mine, better) {
+  const c0 = load(fen); const me = c0.turn(), op = other(me);
+  const A = mine.story, B = better.story;
+  const a0 = A && A.ev[0], r = A && A.ev[1], b0 = B && B.ev[0];
+  const out = [];
+  if (!a0) return out;
+  const c1 = load(fen); tryMove(c1, mine.uci);
+  if (mine.mateAgainst) out.push({ kind: 'mate', text: 'after ' + mine.san + ' they have a forced mate, starting with ' + (r ? r.san : 'a check') });
+  // guarded: they take what you just put there, and it costs you (a lost exchange, or a piece worth far more than what it took)
+  if (r && r.captured && r.to === a0.to && r.who === op && (A.net < 0 || A.deep.net < 0 || VAL[a0.piece] - (a0.captured ? VAL[a0.captured] : 0) >= 3)) out.push({ kind: 'guarded', sq: a0.to, text: 'the ' + a0.to + ' square is guarded by their ' + nm(r.piece) + ' on ' + r.from + ', so ' + r.san + ' takes your ' + nm(r.captured) });
+  if (r && r.who === op && SLIDE[r.piece]) {
+    const path = between(r.from, r.to) || [];
+    if (path.includes(a0.from)) out.push({ kind: 'opened', piece: a0.piece, from: a0.from, text: 'your ' + nm(a0.piece) + ' on ' + a0.from + ' was standing in the way of their ' + nm(r.piece) + '. Moving it opened the line, and ' + r.san + ' comes straight through' });
+  }
+  if (r && r.who === op) {
+    // discovered: their reply uncovers one of their sliders onto a piece of yours
+    const c2 = load(r.before); tryMove(c2, r.from + r.to);
+    outer: for (const s0 of SQUARES) {
+      const p = c2.get(s0); if (!p || p.color !== op || !SLIDE[p.type] || s0 === r.to) continue;
+      for (const t of attacksFrom(c2, s0)) {
+        const q = c2.get(t); if (!q || q.color !== me || q.type === 'p' || t === r.to) continue;
+        if ((between(s0, t) || []).includes(r.from) && (takeable(c2, t, op) || q.type === 'k')) {
+          out.push({ kind: 'discovered', target: q.type, at: t, from: s0, text: 'after ' + mine.san + ', ' + r.san + (r.captured ? ' takes your ' + nm(r.captured) + ' and at the same moment' : '') + ' opens the line from their ' + nm(p.type) + ' on ' + s0 + ' to your ' + nm(q.type) + ' on ' + t + (r.captured ? ': you can\'t deal with both' : '') });
+          break outer;
+        }
+      }
+    }
+    const c3 = load(r.before); tryMove(c3, r.from + r.to);
+    const hit = attacksFrom(c3, r.to).filter(t => { const q = c3.get(t); return q && q.color === me && (q.type === 'k' || (VAL[q.type] >= 3 && takeable(c3, t, op))); });
+    if (hit.length >= 2) out.push({ kind: 'fork', text: 'after ' + mine.san + ', ' + r.san + ' attacks ' + hit.slice(0, 2).map(t => 'your ' + nm(c3.get(t).type) + ' on ' + t).join(' and ') + ' at once' });
+    if (r.captured && r.to !== a0.to && a0.from !== r.to && !out.some(x => x.kind !== 'mate') && takeable(c0, r.to, op)) {
+      const bySq = att(c0, r.to, op).sort((x, y) => VAL[c0.get(x).type] - VAL[c0.get(y).type])[0];
+      out.push({ kind: 'ignored', at: r.to, piece: r.captured, text: 'your ' + nm(r.captured) + ' on ' + r.to + ' was already under attack' + (bySq ? ' from their ' + nm(c0.get(bySq).type) + ' on ' + bySq : '') + ', and ' + mine.san + ' did nothing about it: ' + r.san + ' takes it' });
+    }
+    if (r.captured && !out.some(x => x.kind !== 'mate')) {
+      const defBefore = att(c0, r.to, me).length, defAfter = att(c1, r.to, me).length;
+      if (defBefore > 0 && defAfter === 0 && a0.to !== r.to) out.push({ kind: 'hanging', text: 'your ' + nm(a0.piece) + ' on ' + a0.from + ' was protecting your ' + nm(r.captured) + ' on ' + r.to + '. After ' + mine.san + ' it is loose, and ' + r.san + ' takes it' });
+    }
+  }
+  if (!out.length && A.caps.length && A.net < 0) out.push({ kind: 'loss', text: 'after ' + mine.san + ': ' + capWords(A) + '. ' + cap(netWords(A.net)) });
+  // the damage comes a few moves later: show the line up to the point where material changes hands
+  if (!out.length && A.deep.net < 0 && A.deep.net < B.deep.net && A.deep.at > 0) {
+    const ln = C.annotateLine(fen, A.deep.moves.slice(0, A.deep.at + 1), A.deep.at + 1);
+    out.push({ kind: 'later', text: 'nothing is lost straight away, but the line runs ' + ln + ', and by then you are ' + matSay(A.deep.net) + ' down' });
+  }
+  // no material in it: the difference is in the position the two lines leave
+  if (!out.length && A.deep.net === B.deep.net) {
+    const fa = A.Fd[me], fb = B.Fd[me], oa = A.Fd[op], ob = B.Fd[op], bits = [];
+    if (fa.kingDanger - fb.kingDanger >= 10) bits.push('your king is more exposed');
+    if (oa.mobility - ob.mobility >= 8) bits.push('their pieces get much more room');
+    if (fb.mobility - fa.mobility >= 8) bits.push('your pieces have less room');
+    const weak = f => f.pawns.isolated.length + f.pawns.doubled.length + f.pawns.backward.length;
+    if (weak(fa) - weak(fb) >= 1) bits.push('your pawns end up weaker');
+    if (oa.pawns.passed.length > ob.pawns.passed.length) bits.push('they get a passed pawn');
+    if (bits.length) out.push({ kind: 'position', text: 'no material changes hands. The difference is the position it leaves: after ' + mine.san + ', ' + bits.join(', ') });
+  }
+  // what the better move does about it
+  const fix = [];
+  const d = out.find(x => x.kind === 'discovered');
+  if (d && b0 && b0.from === d.at) fix.push({ kind: 'fix', text: 'with ' + better.san + ' your ' + nm(b0.piece) + ' steps off that line first, so the trick never works' });
+  const ig = out.find(x => x.kind === 'ignored');
+  if (ig && b0) {
+    const cb = load(fen); tryMove(cb, better.uci);
+    const q = cb.get(ig.at);
+    if (b0.from === ig.at) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you move the ' + nm(ig.piece) + ' out of danger' });
+    else if (q && q.color === me && !takeable(cb, ig.at, op)) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you protect the ' + nm(ig.piece) + ' on ' + ig.at });
+    else if (b0.hits && b0.hits.some(t => VAL[cb.get(t).type] > VAL[ig.piece]) || /\+/.test(b0.san)) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you answer with a bigger threat of your own, so they have no time to take' });
+  }
+  if (!fix.length && A.net < 0 && B.net < 0 && B.net > A.net && B.caps.length) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you still lose material, but less: ' + capWords(B) + '. You end up ' + matSay(B.net) + ' down instead of ' + matSay(A.net) });
+  const o = out.find(x => x.kind === 'opened');
+  if (o && b0 && b0.from !== o.from) fix.push({ kind: 'fix', text: 'playing ' + better.san + ' leaves your ' + nm(o.piece) + ' on ' + o.from + ', still blocking that line' });
+  if (b0 && b0.captured && B.net >= 2 && B.net > A.net) fix.push({ kind: 'missed-capture', text: 'with ' + better.san + ' you simply take their ' + nm(b0.captured) + ' first' + (B.caps.length > 1 && B.net > 0 ? ', and after the trades ' + netWords(B.net) : '') });
+  const chB = B ? B.chased.filter(c => c.who === op && c.i <= 3) : [];
+  if (chB.length && chB[0].i === 1 && !(b0 && b0.captured) && !out.length && B.net >= A.net) {
+    const chA = A.chased.filter(c => c.who === op);
+    const said = chB.slice(0, 2).map((c, i) => i ? 'then ' + c.by.san + ' sends their ' + (c.piece === chB[0].piece ? 'other ' : '') + nm(c.piece) + ' to ' + c.to + (c.word ? ' (' + c.word + ')' : '') : 'with ' + better.san + ' first, their ' + nm(c.piece) + ' has to go to ' + c.to + (c.word ? ' (' + c.word + ')' : '')).join(', ');
+    const alt = chA.length ? '. After ' + mine.san + ', their ' + nm(chA[0].piece) + ' goes to ' + chA[0].to + (chA[0].word ? ' instead, ' + chA[0].word : ' instead') : '';
+    fix.push({ kind: 'tempo', text: said + alt, n: chB.length });
+  }
+  if (c0.inCheck() && b0 && !a0.captured && a0.piece !== 'k' && b0.piece === 'k') fix.push({ kind: 'check-answer', text: 'there are three ways out of a check: move the king, take the checking piece, or block. ' + better.san + ' moves the king, and blocking with ' + mine.san + ' puts a piece on a square where it gets attacked' });
+  if (!fix.length && b0 && (/\+/.test(b0.san) || b0.captured) && B.deep.net > A.deep.net) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you start with a forcing move, and the line runs ' + C.annotateLine(fen, B.deep.moves.slice(0, 5), 5) });
+  if (A && B && A.F[me].kingDanger - B.F[me].kingDanger >= 12) fix.push({ kind: 'king', text: 'your king ends up much more exposed after ' + mine.san + ' than after ' + better.san });
+  return out.concat(fix);
+}
+const SQUARES = 'abcdefgh'.split('').flatMap(f => [1, 2, 3, 4, 5, 6, 7, 8].map(n => f + n));
+
+/* ---- the gap, in words a player can feel ---- */
+function gapWords(cpA, cpB) {
+  // cp from the mover's point of view, after each move
+  const d = (cpB - cpA) / 100;
+  if (d >= 8) return 'about a queen\'s worth';
+  if (d >= 4.5) return 'about a rook\'s worth';
+  if (d >= 2.5) return 'about a piece\'s worth';
+  if (d >= 1.5) return 'about two pawns\' worth';
+  if (d >= 0.8) return 'about a pawn\'s worth';
+  return 'a small edge';
+}
+function stateWords(cp) {
+  if (cp >= 300) return 'winning';
+  if (cp >= 150) return 'clearly better';
+  if (cp >= 60) return 'a little better';
+  if (cp > -60) return 'about equal';
+  if (cp > -150) return 'a little worse';
+  if (cp > -300) return 'clearly worse';
+  return 'losing';
+}
+
+/* ---- habits, worded two ways: for players who go by feel (pattern) and for players who calculate (line) ---- */
+const HABITS = {
+  later: { pattern: 'When a move feels fine, picture two moves further: where could your pieces get trapped or overloaded?', line: 'Calculate one move deeper than feels necessary before a move that looks safe.' },
+  position: { pattern: 'When nothing is hanging, choose the move that leaves your pieces happier and your king safer.', line: 'When no tactic decides, compare the positions each candidate leaves: king safety, pawns, piece activity.' },
+  ignored: { pattern: 'Before every move, look at what of yours is attacked right now. Save it, defend it, or have a bigger threat ready.', line: 'Start every move by listing their captures in the current position; answer them before your own plan.' },
+  opened: { pattern: 'Before you move a piece, glance at what it is doing where it stands: what it shields and what it guards.', line: 'Before you move a piece, list its jobs where it stands (lines it blocks, pieces it guards) and check what happens to each.' },
+  hanging: { pattern: 'Before you move a piece, glance at what it is doing where it stands: what it shields and what it guards.', line: 'Before you move a piece, list its jobs where it stands (lines it blocks, pieces it guards) and check what happens to each.' },
+  discovered: { pattern: 'Before a "safe" move, give it three seconds: what can they take, and does taking open a line onto something of yours?', line: 'Before a quiet move, calculate their captures first, especially captures that also open a line for another of their pieces.' },
+  guarded: { pattern: 'Before you capture or give check, look at who guards that square.', line: 'Before you capture or check, count the square: their guards against your follow-ups.' },
+  fork: { pattern: 'Look at the squares their knights and queen can reach: if one hits two of your pieces, fix it first.', line: 'For each of their checks and knight jumps, ask: does it hit two things? Calculate those first.' },
+  mate: { pattern: 'Every move, check their checks.', line: 'Every move, calculate their checks to the end before anything else.' },
+  'missed-capture': { pattern: 'Look at what you can take first. The simplest move is often the tactic.', line: 'Start your candidate list with captures that win material, and check them before anything clever.' },
+  tempo: { pattern: 'When two moves both attack something, play first the one that leaves their piece the worse square.', line: 'When two attacking moves are possible, compare where their piece has to go after each, and play the one that leaves them worse.' },
+  king: { pattern: 'When your king feels drafty, close the doors before you start anything.', line: 'Count attackers and defenders around your king before committing to a plan elsewhere.' },
+  'check-answer': { pattern: 'In check, look at all three ways out (move, take, block) before you choose.', line: 'In check, list every answer (king moves, captures, blocks) before you calculate any of them.' },
+  loss: { pattern: 'Before every move, check their checks, captures and threats.', line: 'Before every move, calculate their checks, captures and threats first.' }
+};
+function habitFor(kind, think) { const h = HABITS[kind] || HABITS.loss; return h[think === 'line' ? 'line' : 'pattern']; }
+
+/* ---- compareMoves ----
+   mine/better: { uci, pv (engine continuation after the move), cp (mover POV after the move), mate (mover POV) } */
+function compareMoves(fen, mine, better, opts) {
+  opts = opts || {};
+  const ch = load(fen); if (!ch) return null;
+  const me = ch.turn();
+  const sanOf = u => C.sanOf(fen, u);
+  const A = { uci: mine.uci, san: sanOf(mine.uci), cp: mine.cp, mateAgainst: mine.mate != null && mine.mate < 0 }, B = { uci: better.uci, san: sanOf(better.uci), cp: better.cp };
+  A.story = lineStory(fen, mine.uci, mine.pv, opts.plies || 7);
+  B.story = lineStory(fen, better.uci, better.pv, opts.plies || 7);
+  A.line = C.annotateLine(fen, [mine.uci].concat(mine.pv || []), 5);
+  B.line = C.annotateLine(fen, [better.uci].concat(better.pv || []), 5);
+  A.text = storyText(A.story); B.text = storyText(B.story);
+  const mech = mechanism(fen, A, B);
+  const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position'].includes(m.kind));
+  const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
+  const cpA = A.cp != null ? A.cp : 0, cpB = B.cp != null ? B.cp : 0;
+  const gap = { words: gapWords(cpA, cpB), pawns: Math.round((cpB - cpA) / 10) / 10, after: { mine: stateWords(cpA), better: stateWords(cpB) } };
+  // in check, the three ways out is the lesson about how to think, so it joins the reason whenever it applies
+  const how = mech.find(m => m.kind === 'check-answer' && m !== answer);
+  const why = [problem, answer, how].filter(Boolean).map(m => cap(m.text) + '.').join(' ');
+  // a free capture you missed is the main lesson even when your move also had a flaw: take first
+  const keyKind = answer && answer.kind === 'missed-capture' ? 'missed-capture' : (problem && problem.kind) || (answer && answer.kind) || 'loss';
+  const second = keyKind === 'missed-capture' && problem ? problem.kind : null;
+  const T = triggers(fen);
+  // judge tactic-or-simple from what actually happened in the lines, not from loose signals
+  const forcing = b => b && (b.captured || /\+|#/.test(b.san));
+  if (T.verdict === 'tactic' && !(forcing(B.story.ev[0]) && (B.story.net >= 1 || B.story.deep.net >= 2))) { T.verdict = T.danger.length ? 'careful' : 'none'; T.say = T.danger.length ? 'Deal with their threat first: ' + T.danger.join('; ') + '.' : ''; }
+  if (T.verdict === 'quiet') { T.verdict = 'none'; T.say = ''; }
+  // the scan sees one move ahead; the engine line sees the trick. If their reply punishes the move, it was a moment for care.
+  if (answer && answer.kind === 'missed-capture') { T.verdict = 'tactic'; T.say = 'This was a moment for a tactic, and a simple one: ' + B.san + ' takes what is there.' + (T.danger.length ? ' Their threat was real (' + T.danger[0] + '), but taking first is stronger.' : ''); }
+  else if (problem && T.verdict !== 'careful' && ['mate', 'opened', 'discovered', 'fork', 'hanging', 'guarded', 'ignored'].includes(problem.kind)) { T.verdict = 'careful'; T.say = 'Before playing, their reply was the thing to find: ' + problem.text + '.'; }
+  const kinds = mech.map(m => m.kind);
+  const hb = t => [habitFor(t === 'line' && kinds.includes('check-answer') ? 'check-answer' : keyKind, t)].concat(second ? [habitFor(second, t)] : []).join(' And: ' );
+  return { fen, side: me, mine: A, better: B, mech, kinds, key: keyKind, why, gap, triggers: T, habit: { pattern: hb('pattern'), line: hb('line') } };
+}
+
+/* ---- what a capture really wins: the capture, then the best recaptures for both sides (each side may stop
+   capturing when that suits it). Catches captures that also uncover an attack, like ...Nxc3 opening a bishop. ---- */
+function qs(ch, depth) {
+  if (depth <= 0) return 0;
+  let best = 0;
+  const caps = ch.moves({ verbose: true }).filter(m => m.captured).sort((a, b) => VAL[b.captured] - VAL[a.captured]);
+  for (const m of caps) {
+    const v = VAL[m.captured] + (m.promotion ? VAL[m.promotion] - 1 : 0);
+    if (v <= best) continue;
+    ch.move(m); const r = v - qs(ch, depth - 1); ch.undo();
+    if (r > best) best = r;
+  }
+  return best;
+}
+function captureGains(fen) {
+  const ch = load(fen); if (!ch) return [];
+  const out = [];
+  for (const m of ch.moves({ verbose: true })) {
+    if (!m.captured && !/#/.test(m.san)) continue;
+    ch.move(m);
+    const g = ch.isCheckmate() ? 100 : (m.captured ? VAL[m.captured] : 0) - qs(ch, 3);
+    ch.undo();
+    if (g >= 1) out.push({ san: m.san, piece: m.piece, captured: m.captured, at: m.to, gain: g });
+  }
+  return out.sort((a, b) => b.gain - a.gain);
+}
+
+/* ---- scan: what is on the board right now, for the side to move ---- */
+function scan(fen) {
+  const ch = load(fen); if (!ch) return null;
+  const me = ch.turn(), op = other(me);
+  const F = features(fen);
+  // their threats: what they could do if it were their move
+  // (as if you passed: what would they win? Not when you are in check: then answering the check comes first)
+  const t = ch.inCheck() ? null : load(withTurn(fen, op));
+  const their = t ? t.moves({ verbose: true }) : [];
+  const theirCaps = t ? captureGains(withTurn(fen, op)) : [];
+  const theirChecks = their.filter(m => /\+|#/.test(m.san)).map(m => m.san);
+  const theirMates = their.filter(m => /#/.test(m.san)).map(m => m.san);
+  const mine = ch.moves({ verbose: true });
+  const myCaps = captureGains(fen);
+  const myChecks = mine.filter(m => /\+|#/.test(m.san)).map(m => m.san);
+  const looseMine = F[me].loose.map(s => ({ s, type: ch.get(s).type })), looseHis = F[op].loose.map(s => ({ s, type: ch.get(s).type }));
+  const kingMe = kingWords(F, me), kingHim = kingWords(F, op);
+  return { me, op, theirCaps, theirChecks, theirMates, myCaps, myChecks, looseMine, looseHis, kingMe, kingHim, F };
+}
+function kingWords(F, c) {
+  const f = F[c];
+  if (f.kingDanger >= 30) return { safe: false, text: 'in real danger' + (f.openNearKing.length ? ' (' + f.openNearKing[0] + ' next to it)' : '') };
+  if (!f.castled && F.fullmove > 10 && f.kingDanger >= 12) return { safe: false, text: 'still in the middle, with lines opening' };
+  if (f.kingDanger >= 18) return { safe: false, text: 'a little drafty' };
+  return { safe: true, text: f.castled ? 'safe, castled' : 'safe for now' };
+}
+function scanText(S, opts) {
+  opts = opts || {};
+  const bits = [];
+  if (S.theirMates.length) bits.push('They threaten mate with ' + S.theirMates[0] + '.');
+  if (S.theirCaps.length) bits.push('They threaten ' + S.theirCaps[0].san + ', which ' + (S.theirCaps[0].gain >= 100 ? 'is mate' : 'wins ' + matSay(Math.min(9, S.theirCaps[0].gain))) + (S.theirCaps[0].captured && S.theirCaps[0].gain < VAL[S.theirCaps[0].captured] ? '' : '') + '.');
+  else bits.push('They have no captures that win anything right now.');
+  if (S.theirChecks.length && !S.theirMates.length) bits.push('They have ' + (S.theirChecks.length === 1 ? 'a check: ' + S.theirChecks[0] : S.theirChecks.length + ' checks, e.g. ' + S.theirChecks[0]) + '.');
+  bits.push('Your king is ' + S.kingMe.text + '.');
+  if (opts.mine) {
+    if (S.myCaps.length) bits.push('You can win ' + matSay(Math.min(9, S.myCaps[0].gain)) + ': ' + S.myCaps[0].san + '.');
+    if (S.looseHis.length) bits.push('Their ' + nm(S.looseHis[0].type) + ' on ' + S.looseHis[0].s + ' has no defender.');
+  }
+  return bits.join(' ');
+}
+
+/* ---- triggers: is this a moment for tactics, or for keeping it simple? ---- */
+function triggers(fen) {
+  const S = scan(fen); if (!S) return null;
+  const sig = [];
+  if (S.myCaps.length) sig.push({ k: 'capture', t: 'you can win ' + matSay(Math.min(9, S.myCaps[0].gain)) + ' with ' + S.myCaps[0].san, gain: S.myCaps[0].gain });
+  if (S.looseHis.length) sig.push({ k: 'loose', t: 'their ' + nm(S.looseHis[0].type) + ' on ' + S.looseHis[0].s + ' has no defender' });
+  if (!S.kingHim.safe) sig.push({ k: 'king', t: 'their king is ' + S.kingHim.text });
+  if (S.myChecks.length) sig.push({ k: 'check', t: 'you have ' + (S.myChecks.length === 1 ? 'a check (' + S.myChecks[0] + ')' : S.myChecks.length + ' checks') });
+  const danger = [];
+  if (S.theirMates.length) danger.push('they threaten mate (' + S.theirMates[0] + ')');
+  if (S.theirCaps.length) danger.push('they threaten ' + S.theirCaps.slice(0, 2).map(x => x.san + ' (' + matSay(Math.min(9, x.gain)) + ')').join(' and '));
+  if (!S.kingMe.safe) danger.push('your king is ' + S.kingMe.text);
+  const ahead = S.F[S.me].material - S.F[S.op].material;
+  let verdict;
+  const myBest = S.myCaps.length ? S.myCaps[0].gain : 0, hisBest = S.theirCaps.length ? S.theirCaps[0].gain : 0;
+  if (myBest >= 2 && myBest >= hisBest - 1) verdict = 'tactic'; // it is your move: the first bite usually beats defending
+  else if (danger.length) verdict = 'careful';
+  else if (sig.some(x => x.k === 'capture') || sig.length >= 2) verdict = 'tactic';
+  else if (ahead >= 2) verdict = 'simple';
+  else verdict = 'quiet';
+  const say = {
+    careful: 'Deal with their threat first: ' + danger.join('; ') + '.',
+    tactic: 'This is a moment for a tactic: ' + sig.map(x => x.t).join('; ') + '.' + (danger.length ? ' They have a threat too (' + danger[0] + '), but taking first is stronger.' : '') + (sig.some(x => x.k === 'capture') ? ' Keeping it simple here means taking what is there.' : ''),
+    simple: 'You are ahead and nothing of yours is under fire: keep it simple, trade pieces and stay safe.',
+    quiet: 'Nothing is loose and both kings are safe: no tactic to look for. Improve your worst piece instead.'
+  }[verdict];
+  return { verdict, signals: sig, danger, say, S };
+}
+
+/* ---- the reason the player had, judged against what happened ---- */
+const INTENTS = [
+  { key: 'safety', label: 'Keep my king safe' },
+  { key: 'attack', label: 'Attack' },
+  { key: 'material', label: 'Win material' },
+  { key: 'save', label: 'Save a piece' },
+  { key: 'develop', label: 'Get my pieces out' },
+  { key: 'push', label: 'Gain space / push' },
+  { key: 'trade', label: 'Trade pieces off' },
+  { key: 'unsure', label: 'Not sure, it looked natural' },
+  { key: 'missed', label: 'I didn\'t see their move' }
+];
+// which reasons fit the move that was played (so the choices make sense for that move)
+function intentChoices(fen, uci) {
+  const ch = load(fen); const m = ch && tryMove(load(fen), uci); if (!m) return INTENTS.slice(-2);
+  const keys = new Set(['unsure', 'missed']);
+  if (/O-O/.test(m.san) || m.piece === 'k') keys.add('safety');
+  if (m.captured) { keys.add('material'); keys.add('trade'); }
+  if (/\+/.test(m.san)) keys.add('attack');
+  if (m.piece === 'p' && !m.captured) keys.add('push');
+  if ((m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8')) keys.add('develop');
+  const F = features(fen);
+  if (F && F[m.color].enPrise.some(x => x.s === m.from)) keys.add('save');
+  if (F) { const c1 = load(fen); tryMove(c1, uci); const F1 = features(c1.fen()); if (F1[other(m.color)].kingHits > F[other(m.color)].kingHits || F1[other(m.color)].enPrise.length > F[other(m.color)].enPrise.length) keys.add('attack'); }
+  if (keys.size < 5) { keys.add('develop'); keys.add('attack'); }
+  return INTENTS.filter(x => keys.has(x.key));
+}
+function judgeIntent(key, cmp, tone) {
+  if (!cmp) return '';
+  const warm = tone === 'warm';
+  const k = cmp.key, b = cmp.better.san, a = cmp.mine.san;
+  const timing = { careful: 'their threat came first', tactic: 'there was a tactic on the board', simple: 'you were ahead and could keep it simple', quiet: 'nothing was urgent' }[cmp.triggers ? cmp.triggers.verdict : 'quiet'];
+  switch (key) {
+    case 'safety': return k === 'king' ? 'You were right to think about your king; ' + b + ' just does it better.' : (warm ? 'Worried about your king: I know that feeling, and it is a good instinct. But fear is a signal to look around, not an order to castle. ' : 'Wanting your king safe was a fair idea, and usually ' + a + ' is right. ') + 'Here ' + timing + ': a safe king does not help if a piece falls first.';
+    case 'attack': return k === 'king' || k === 'mate' ? 'Attacking was the idea, but your own king was the weak one here.' : 'Going for their king is your style, and it is not wrong in itself. Here, ' + timing + ', and ' + b + ' was the stronger way to use the moment.';
+    case 'material': return k === 'guarded' ? 'Taking material is a good instinct, but this one was not free: ' + cmp.mech[0].text + '.' : k === 'missed-capture' ? 'Right idea, wrong piece: ' + b + ' was the capture that wins.' : 'Winning material was the plan; ' + b + ' does it with less risk.';
+    case 'save': return 'Saving the piece was necessary, but ' + b + ' saves it in a better way.';
+    case 'develop': return 'Getting pieces out is the right principle, but ' + timing + ', so principles had to wait one move.';
+    case 'push': return k === 'tempo' ? 'Pushing was the right idea; the order was the problem. Playing ' + b + ' first sends their piece to a worse square.' : 'Pushing gained space, but ' + timing + '.';
+    case 'trade': return 'Trading was a reasonable idea, but ' + b + ' gets more out of the position.';
+    case 'missed': return (warm ? 'Honest answer, and it stings, I know. ' : '') + 'That is the most common reason, and the fixable one: it is a scanning habit, not a talent problem.';
+    default: return (warm ? 'Playing on feel is fine; it is how you play. ' : '') + 'When a move just looks natural, that is the moment to run your scan before you play it.';
+  }
+}
+
+/* ---- chess words in plain language ---- */
+const GLOSSARY = {
+  counterplay: 'Your own threats while the opponent is busy with their plan: things they have to answer, so they can\'t just carry on. Being worse with counterplay is much better than being worse without it.',
+  tempo: 'A move\'s worth of time. Attacking a piece "with tempo" forces the opponent to spend their move saving it, so you develop or improve while they retreat.',
+  initiative: 'Being the one making threats, so the opponent has to react to you instead of following their own plan.',
+  development: 'Getting your knights, bishops, queen and rooks off their starting squares and into play, ideally before starting an attack.',
+  'passive square': 'A square where a piece does little: on the edge, back home, or blocked in by its own pawns. "A knight on the rim is dim."',
+  outpost: 'A square in the opponent\'s half that their pawns can never attack, where your knight can sit safely and press.',
+  pin: 'A piece that can\'t move (or shouldn\'t) because something more valuable stands behind it on the same line.',
+  fork: 'One piece attacking two targets at once, so only one can be saved.',
+  skewer: 'Attacking a valuable piece that has to move, exposing something behind it on the same line.',
+  'discovered attack': 'Moving one piece out of the way so another piece behind it attacks; the moved piece can make its own threat at the same time.',
+  zwischenzug: 'An in-between move: instead of the expected reply (often a recapture), you first play a check or bigger threat, then go back to it.',
+  zugzwang: 'A position where every move makes things worse, and having to move is the problem.',
+  prophylaxis: 'Stopping the opponent\'s idea before it happens, instead of reacting after.',
+  'open file': 'A file with no pawns on it, where rooks are strongest.',
+  'isolated pawn': 'A pawn with no friendly pawns on the files next to it, so no pawn can ever defend it.',
+  'passed pawn': 'A pawn with no enemy pawns in front of it or on the files next to it: nothing but pieces can stop it promoting.',
+  'king safety': 'How hard it is to attack your king: pawns in front of it, defenders near it, and no open lines pointing at it.',
+  'hanging piece': 'A piece that is attacked and not defended (or not defended enough): it can simply be taken.',
+  exchange: 'Trading pieces. "Winning the exchange" means getting a rook for a bishop or knight.',
+  simplify: 'Trading pieces when ahead, so there is less for the opponent to make trouble with.',
+  blunder: 'A move that throws away a lot at once: a piece, or a winning position.',
+  'candidate moves': 'The short list of moves worth checking before you choose. Good players make the list first, then calculate.',
+  calculation: 'Playing the moves out in your head, "if I go here, they go there", before playing on the board.',
+  'material': 'The pieces each side has, counted pawn 1, knight 3, bishop 3, rook 5, queen 9.',
+  'centre': 'The middle squares (d4, e4, d5, e5). Pieces and pawns there control the most of the board.'
+};
+const GLOSS_ALIAS = { counterattack: 'counterplay', tempi: 'tempo', 'with tempo': 'tempo', develop: 'development', developing: 'development', passive: 'passive square', 'knight on the rim': 'passive square', pinned: 'pin', forks: 'fork', forked: 'fork', discovered: 'discovered attack', 'discovered check': 'discovered attack', 'in-between move': 'zwischenzug', 'intermezzo': 'zwischenzug', 'hanging': 'hanging piece', 'loose piece': 'hanging piece', 'the exchange': 'exchange', candidates: 'candidate moves', calculate: 'calculation', 'center': 'centre', 'passer': 'passed pawn', 'isolani': 'isolated pawn' };
+function findTerm(text) {
+  const t = (text || '').toLowerCase();
+  const keys = Object.keys(GLOSS_ALIAS).concat(Object.keys(GLOSSARY)).sort((a, b) => b.length - a.length);
+  for (const k of keys) if (new RegExp('\\b' + k.replace(/[-/]/g, '.') + '\\b').test(t)) return GLOSS_ALIAS[k] || k;
+  return null;
+}
+function explainTerm(word) { const k = GLOSS_ALIAS[word] || word; return GLOSSARY[k] ? { term: k, text: GLOSSARY[k] } : null; }
+
+/* ---- the coach's lens: the same truth, taught the way this archetype thinks ----
+   think: 'pattern' (intuitive rows: what to notice) or 'line' (calculating rows: what to calculate)
+   lead:  'king' (attacking rows: initiative and the king) or 'squares' (positional rows: pieces and squares)
+   tone:  'warm' (emotional rows: name the feeling) or 'steady' (calm rows: matter of fact)
+   plus the coach's own reveal ('try' first or 'show' first), question and closing activity (coaches.js LESSONS). */
+function lensFor(P, coach) {
+  const ax = (P && P.ax) || [0, 0, 0, 0], L = (coach && coach.lesson) || {};
+  return { think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
+}
+const FAMILY = { later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
+const MEANING = {
+  danger: { king: 'In sharp positions the first blow usually decides, and here they had it ready.', squares: 'One piece stopped doing its job, and everything around it came apart.' },
+  chance: { king: 'When a free shot is there, take it: hesitating lets them off the hook.', squares: 'Material won cleanly is the most solid advantage there is.' },
+  order: { king: 'Every move they spend retreating is a move your attack gains.', squares: 'Their pieces end up on bad squares, and pieces on bad squares tend to stay there.' },
+  check: { king: 'In check, the king\'s safety comes before a piece\'s activity.', squares: 'A blocking piece becomes a target; stepping the king aside often costs less.' },
+  king: { king: 'An exposed king is what attackers dream of, and here it was yours.', squares: 'King safety is about structure: the pawns and pieces around the king are its walls.' }
+};
+const CUE = {
+  later: { pattern: 'Where the line is heading, not just the next move: which of your pieces could get caught?', line: 'One move deeper than feels necessary: where does the line end?' },
+  position: { pattern: 'How the position looks after the move: kings, pawns, and how much room each side\'s pieces have.', line: 'Compare the positions at the end of both lines, not just the material.' },
+  ignored: { pattern: 'Your pieces that are attacked right now, before you think about anything else.', line: 'Their captures in the position as it is, before your own plan.' },
+  discovered: { pattern: 'One of their pieces standing in front of their bishop, rook or queen, on a line that points at something of yours.', line: 'Their captures first, then what each capture uncovers behind it.' },
+  opened: { pattern: 'A piece of yours standing between their long-range piece and a target.', line: 'The lines that run through the square you are leaving, and which of their pieces use them.' },
+  hanging: { pattern: 'Which of your pieces your moving piece was protecting.', line: 'For the piece you move: what did it defend, and who defends that now?' },
+  guarded: { pattern: 'A pawn standing diagonally in front of the square you want.', line: 'The recapture on that square, then the next one.' },
+  fork: { pattern: 'Two of your pieces that one of their knights or their queen could hit from the same square.', line: 'Their knight jumps and checks, two moves deep.' },
+  mate: { pattern: 'Every check they have.', line: 'Every check they have, to the end.' },
+  loss: { pattern: 'What they can take after your move.', line: 'Their captures after your move, to the end of the exchanges.' },
+  'missed-capture': { pattern: 'Anything of their you can take for free, before anything clever.', line: 'Your captures first: what wins material outright?' },
+  tempo: { pattern: 'Two pushes that both hit a piece: which one leaves it the worse square?', line: 'Both move orders, two moves deep: where does their piece end up each time?' },
+  'check-answer': { pattern: 'A free square next to your king.', line: 'Every answer to the check (king moves, captures, blocks) before you calculate any.' },
+  king: { pattern: 'Open lines and missing pawns around your king.', line: 'Their attackers against your defenders around the king.' }
+};
+function lessonCard(cmp, lens, intentKey) {
+  if (!cmp) return null;
+  lens = lens || { think: 'pattern', lead: 'squares', tone: 'steady' };
+  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'position');
+  const answer = cmp.mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
+  const how = cmp.mech.find(m => m.kind === 'check-answer' && m !== answer);
+  const known = !!(problem || answer);
+  const fam = FAMILY[cmp.key] || (cmp.key === 'later' ? 'danger' : null);
+  const rows = [];
+  if (intentKey) rows.push({ h: 'Your reason', p: judgeIntent(intentKey, cmp, lens.tone) });
+  const told = problem && (problem.kind === 'loss' || problem.kind === 'later' || problem.kind === 'position');
+  const sameStory = cmp.mine.text && cmp.mine.text === cmp.better.text;
+  const plainMine = 'It leaves you ' + cmp.gap.after.mine + '. The engine\'s line: ' + cmp.mine.line + '.', plainBetter = 'It keeps you ' + cmp.gap.after.better + '. The line: ' + cmp.better.line + '.';
+  rows.push({ h: 'Your move, ' + cmp.mine.san, p: !known ? plainMine : [problem ? cap(problem.text) + '.' : '', told || sameStory ? '' : cmp.mine.text].filter(Boolean).join(' ') || plainMine });
+  const bStory = !answer && !sameStory && cmp.better.text && !/^Their best answer/.test(cmp.better.text) ? (cmp.better.story && cmp.better.story.net < 0 ? 'Even the best move costs something here: ' + lc(cmp.better.text) : cmp.better.text) : '';
+  rows.push({ h: 'Better, ' + cmp.better.san, p: !known ? plainBetter : [answer ? cap(answer.text) + '.' : '', how ? cap(how.text) + '.' : '', bStory].filter(Boolean).join(' ') || plainBetter });
+  if (!known) rows.push({ h: 'Honestly', p: 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
+  if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) ? ' ' + MEANING[fam][lens.lead] : '') });
+  if (cmp.triggers && cmp.triggers.say && ['tactic', 'careful', 'simple'].includes(cmp.triggers.verdict) && fam !== 'order') rows.push({ h: 'Tactic or keep it simple?', p: cmp.triggers.say });
+  if (known) {
+    const cue = CUE[cmp.key] || CUE.loss;
+    rows.push({ h: lens.think === 'line' ? 'What to calculate' : 'What to notice', p: cue[lens.think] });
+    rows.push({ h: 'The habit', p: cmp.habit[lens.think] });
+  }
+  return { rows, family: fam, known, close: lens.close, ask: lens.ask, tryPrompt: (lens.tryPrompt || '').replace('{mine}', cmp.mine.san), reveal: lens.reveal };
+}
+
+Object.assign(C, { lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -6919,6 +7491,10 @@ function replyPlan(intent, P) {
   if (intent === 'idea') return ['Answer the move they suggested: the engine verdict with its numbers, and whether their reasoning holds.', 'Walk through the likely continuation, saying what the key moves are for.', 'Ask one question that makes them look at the position again.'];
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
+  if (intent === 'term') return ['Explain the word in your own voice, in one or two sentences, with a picture a player would recognise (the card has the plain definition, do not repeat it).', 'Offer to show it in one of their games.'];
+  if (intent === 'scan') return ['Answer their question directly, yes or no first, from what the card shows.', 'One sentence on what to keep an eye on.'];
+  if (intent === 'compare') return ['Say which move is better and the main reason in one sentence, in your voice, pointing at the card (do not repeat it).', 'Ask what made them consider the other one.'];
+  if (intent === 'walk') return ['Respond to what they said about this moment, in your own voice, using what the card showed (do not repeat it).', 'If they asked something, answer it plainly; if not, ask one question that sends them back to the board.'];
   if (intent === 'greet') return ['Greet them in your own voice, in one or two sentences.', 'Ask what they want to work on today.'];
   if (intent === 'teach-card') return ['Why this idea matters for them, in your own voice (one or two sentences, no question).'];
   if (intent === 'review-card') return ['If they already said what they were thinking, answer that; otherwise ask what they were thinking at that moment (one sentence).', 'The one principle behind the better line on the card, in plain words, without listing its moves (one sentence).'];
@@ -7298,6 +7874,16 @@ function analystBrief(text) {
       }
     }
   }
+  // a chess word they ask about
+  if (!out.teach && !out.card && /\b(?:what|whats|what's|mean|meaning|explain|define)\b/.test(t)) {
+    const term = C.findTerm(text), d = term && C.explainTerm(term);
+    if (d) { out.intent = 'term'; out.card = { rows: [{ h: d.term.charAt(0).toUpperCase() + d.term.slice(1), p: d.text }] }; out.facts = out.facts.filter(x => out.profile.includes(x)); }
+  }
+  // "did I need to worry?", "is my king safe?", "what do they threaten?" about the position on the board
+  const posFen = talkPosition(s);
+  if (!out.card && posFen && /worry|worried|threat|threaten|danger|safe|attack(?:ing)? me|is my king/.test(t)) {
+    const S = C.scan(posFen); out.intent = 'scan'; out.card = { rows: [{ h: 'On the board', p: C.scanText(S, { mine: true }) }] };
+  }
   out.plan = replyPlan(out.intent, PR);
   saveCoach(s);
   return out;
@@ -7361,12 +7947,16 @@ function toYou(x) {
 const lcFirst = x => x ? x.charAt(0).toLowerCase() + x.slice(1) : x;
 function builtinReply(c, B, text) {
   const r0 = builtinReply0(c, B, text);
-  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) || (B.intent === 'thought' && B.say) || (B.card && B.intent === 'teach') ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
+  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) || (B.intent === 'thought' && B.say) || (B.card && B.intent === 'teach') || B.intent === 'walk' ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
 }
 function builtinReply0(c, B, text) {
   const name = c.name, facts = B.facts, push = c.pushes[(coachState().chat.length / 2 | 0) % c.pushes.length];
   const pick = re => toYou(facts.find(x => re.test(x)));
   if (B.intent === 'thought' && B.say) return B.say;
+  if (B.intent === 'term') return 'Here is what it means. Want me to show it in one of your games?';
+  if (B.intent === 'scan') return 'Here is what I see on the board.';
+  if (B.intent === 'compare') return 'Here is the difference between the two.';
+  if (B.intent === 'walk') return text && !/^About move|^Can we talk/.test(text) ? 'Noted. In built-in mode I can\'t talk it through freely, so check your answer against the board: play out both lines until the difference is obvious to you. Ask me about a specific move if something still doesn\'t add up.' : 'Ask me anything about that moment: a move, a word, or why the gap is so big.';
   if (B.intent === 'greet') return 'Good to see you. What do you want to work on today?';
   if (B.intent === 'thought') {
     const dd = B.directions[0] || '';
@@ -7514,7 +8104,22 @@ async function coachSay0(tc, text, opening) {
   if (!s.chat.length || Date.now() - (s.lastSession || 0) > 3 * 3600e3) s.sessions++;
   if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
   // a move they suggest for the position on the board gets checked by Stockfish before the brief is written
-  let idea = null; if (!opening) { try { idea = await moveIdea(text, s); } catch (e) { } }
+  let idea = null, cmpCard = null;
+  if (!opening) {
+    const fen0 = talkPosition(s), ms = fen0 ? movesInText(text, fen0) : [];
+    if (ms.length >= 2 && ms[0].san !== ms[1].san) {
+      try {
+        const ua = ms[0].from + ms[0].to + (ms[0].promotion || ''), ub = ms[1].from + ms[1].to + (ms[1].promotion || '');
+        const A = await afterMove(fen0, ua, 13), Bm = await afterMove(fen0, ub, 13);
+        const [worse, better] = A.cp <= Bm.cp ? [A, Bm] : [Bm, A];
+        const cmp = C.compareMoves(fen0, worse, better), card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null);
+        if (Math.abs(A.cp - Bm.cp) < 50) card.rows = [{ h: 'About the same', p: 'Both keep you ' + C.stateWords(better.cp) + '. Pick the one that fits your plan.' }, { h: cmp.mine.san, p: cmp.mine.line + '.' }, { h: cmp.better.san, p: cmp.better.line + '.' }];
+        else { card.rows[0].h = cmp.mine.san + ', the weaker one'; card.rows[1].h = cmp.better.san + ', the better one'; }
+        cmpCard = { card: { rows: card.rows }, show: { fen: fen0, orient: fen0.split(' ')[1], arrows: [{ u: worse.uci, c: '#c8372d' }, { u: better.uci, c: '#3a8a3a' }], caption: cmp.better.san + ' (green) against ' + cmp.mine.san + ' (red).' } };
+      } catch (e) { }
+    }
+    if (!cmpCard) { try { idea = await moveIdea(text, s); } catch (e) { } }
+  }
   let rereadMiss = false;
   if (!opening && !idea && /\bagain\b|re-?read|my (?:last |previous |earlier )?(?:message|analysis|idea|move|reasoning)|what i (?:said|wrote|meant)/i.test(text)) {
     const em = earlierMoveMsg(s);
@@ -7522,13 +8127,14 @@ async function coachSay0(tc, text, opening) {
     else rereadMiss = s.chat.slice(-12).some(m => m.who === 'me' && /\b[a-h][1-8]\b/.test(m.text || ''));
   }
   const B = analystBrief(opening ? '' : text);
+  if (cmpCard) { B.intent = 'compare'; B.card = cmpCard.card; B.show = cmpCard.show; B.plan = replyPlan('compare', coachState().player); }
   if (idea) { const F = ideaFacts(idea); B.idea = idea; B.facts.push(...F.facts); B.directions.unshift(...F.dirs); if (B.intent !== 'feelings') { B.intent = 'idea'; B.plan = replyPlan('idea', coachState().player); B.directions = B.directions.filter(x => !/HOMEWORK/.test(x)); } }
   else if (!opening && (rereadMiss || /\b[a-h][1-8]\b|\b[KQRBN]x?[a-h][1-8]|\bO-O/.test(text)) && !talkPosition(coachState()) && B.intent === 'general') { B.noBoard = true; B.directions.unshift('They name moves, but no position is on the board in this conversation, so you cannot check them. Do not judge the moves. Ask which game and move it was, or suggest they tap "Go over my last loss" so the position comes up.'); }
   if (!opening && !idea && B.intent === 'general' && /on your mind|what are you thinking|what do you (?:want|wanna) to talk|anything (?:new|to tell)|^\W*(?:hi|hey|hello|yo|g'?day|morning|evening)\b/i.test(text)) {
     const R0 = ensureReport(), t = R0 ? coachAgenda(R0, coachState(), tc) : null;
     if (t) { B.intent = 'thought'; B.say = t.say || null; B.thoughtWhy = t.reasons[0]; B.facts.unshift('They asked what is on your mind. You picked: ' + t.reasons[0] + '.'); B.directions = t.directions.concat(B.directions); B.plan = replyPlan('thought', coachState().player); if (t.show) B.show = t.show; if (t.question) { const sq = coachState(); sq.openQuestion = t.question; saveCoach(sq); } }
   }
-  if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
+  if (COACH.context) { const walk = COACH.context.kind === 'walk'; B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.card = null; B.intent = walk ? 'walk' : 'review'; B.plan = replyPlan(B.intent, coachState().player); COACH.context = null; }
   if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.greet ? 'greet' : opening.thought ? 'thought' : 'checkin'; B.say = opening.say || null; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(B.intent, coachState().player); }
   if (COACH.context) B.card = null; // a played game's debrief has its own facts
   if (B.card && (B.intent === 'teach' || B.intent === 'review')) B.plan = replyPlan(B.intent + '-card', coachState().player);
@@ -7609,7 +8215,7 @@ function updLastBubble(t) { const els = document.querySelectorAll('#coachLog .ms
 function renderCoachLog() {
   const log = $('#coachLog'); if (!log) return;
   const s = coachState(), tc = theCoach();
-  log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? '<div class="lcard">' + m.card.rows.map(r => '<p><b>' + esc(r.h) + '.</b> ' + esc(r.p) + '</p>').join('') + '</div>' : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
+  log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? cardHTML(m.card) : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
   log.querySelectorAll('.board.cb').forEach(el => { const m = s.chat[+el.dataset.i]; const b = Board(el); b.set(m.show.fen, { orient: m.show.orient, arrows: m.show.arrows }); });
   log.scrollTop = log.scrollHeight;
   const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
@@ -7626,6 +8232,7 @@ function readHTML(s, c) {
 }
 function renderCoach() {
   if (typeof PLAY !== 'undefined' && PLAY.on && PLAY.game) return renderPlay();
+  if (typeof REVIEW !== 'undefined' && REVIEW.on) return renderReview();
   if (!PACK) { loadPack().then(() => { if (location.hash === '#coach') renderCoach(); }); }
   const body = $('#coachBody'); if (!body) return;
   const tc = theCoach(), s = coachState();
@@ -7644,7 +8251,7 @@ function renderCoach() {
     (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Waking it now uses lighter settings; if it still crashes, pick Tiny (processor): slower, but it doesn\'t use the graphics chip.</p>' : '') +
     (diag ? '<details><summary class="note">Crash details</summary><pre id="coachDiagTx" style="white-space:pre-wrap;font-size:12px;user-select:text">' + esc(diagText()) + '</pre><button type="button" class="alt" id="coachDiagCopy">Copy crash details</button></details>' : '') +
     '</div>' +
-    playSetupHTML(c) + readHTML(s, c) +
+    reviewEntryHTML(c) + playSetupHTML(c) + readHTML(s, c) +
     '<div class="row" style="justify-content:space-between;align-items:center;margin:16px 0 0"><h3 style="margin:0">Talk to ' + esc(c.name) + '</h3>' + '<button type="button" class="alt" id="coachNew"' + (s.chat.some(m => m.who === 'me') ? '' : ' hidden') + '>New conversation</button>' + '</div>' +
     '<div id="coachLog" class="chat"></div>' +
     '<div class="chips">' + ['What should I work on next?', 'Why do I keep losing?', 'Go over my last loss', 'I\'m on tilt', 'How are my openings?', 'My goal is '].map(q => '<button type="button" class="alt chip">' + esc(q) + '</button>').join('') + '</div>' +
@@ -7661,13 +8268,13 @@ function renderCoach() {
     if (t) { s.pending = { at: Date.now(), reasons: [t.reasons[0]], directions: t.directions, thought: t.kind, show: t.show || null, question: t.question || null, say: t.say || null }; s.lastThoughtAt = Date.now(); s.lastThought = t.kind; saveCoach(s); }
   }
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
-  coachBadge(); wirePlaySetup();
+  coachBadge(); wirePlaySetup(); wireReviewEntry();
   const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);
   const bi = $('#coachBuiltin'); if (bi) bi.onclick = () => { COACH.status = 'builtin'; COACH.msg = ''; renderCoach(); };
   const send = () => { const v = $('#coachIn').value.trim(); if (!v) return; $('#coachIn').value = ''; if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(v); };
   $('#coachSend').onclick = send;
   $('#coachIn').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
-  body.querySelectorAll('.chip').forEach(b => b.onclick = () => { const q = b.textContent; if (/ $/.test(q)) { $('#coachIn').value = q; $('#coachIn').focus(); } else { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(q); } });
+  body.querySelectorAll('.chips .chip').forEach(b => b.onclick = () => { const q = b.textContent; if (q === 'Go over my last loss') { const g = reviewGames().find(x => x.meta.result === 'loss'); if (g) return reviewStart(g.key); } if (/ $/.test(q)) { $('#coachIn').value = q; $('#coachIn').focus(); } else { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(q); } });
   body.querySelectorAll('[data-hw]').forEach(cb => cb.onchange = () => { const s2 = coachState(); s2.notebook.homework[+cb.dataset.hw].done = cb.checked; saveCoach(s2); });
   const nw = $('#coachNew'); if (nw) nw.onclick = () => { if (COACH.busy) return; const s4 = coachState(); archiveChat(s4); saveCoach(s4); renderCoach(); };
   const dc = $('#coachDiagCopy'); if (dc) dc.onclick = () => { const t = diagText(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { dc.textContent = 'Copied'; }).catch(() => { const r = document.createRange(); r.selectNodeContents($('#coachDiagTx')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); dc.textContent = 'Selected: tap Copy'; }); };
@@ -7823,7 +8430,7 @@ async function playUserMove(u) {
   const before = G.fen, i = G.fens.length - 1;
   const lines = G.lines ? await G.lines : null;
   if (!applyMove(u)) return;
-  G.talk = '';
+  G.talk = ''; G.answer = null; G.compare = null;
   if (G.teach && lines && lines.length) {
     // how much did that move cost? evaluate the reply position quickly
     PLAY.busy = true; renderPlay();
@@ -7842,6 +8449,56 @@ async function playUserMove(u) {
   }
   renderPlay();
   await playTurn();
+}
+/* ---- questions mid-game, as you would ask a coach beside the board (COACH-BRIEF.md) ----
+   Answers come from the board and Stockfish. "Do I have a tactic?" guides rather than tells: it says whether there
+   is something and which piece to look at, and shows the move only if you ask. */
+async function playAsk(kind) {
+  const G = PLAY.game; if (!G || G.over || PLAY.busy) return;
+  if (C.load(G.fen).turn() !== G.you) return;
+  G.asks = (G.asks || 0) + 1; G.compare = null;
+  const S = C.scan(G.fen), me = G.you, F = S.F[me];
+  if (kind === 'threat') G.answer = { rows: [{ h: 'What they threaten', p: C.scanText(S) }] };
+  else if (kind === 'king') {
+    const bits = ['Your king is ' + S.kingMe.text + '.'];
+    bits.push(S.theirChecks.length ? 'They have ' + (S.theirChecks.length === 1 ? 'one check: ' + S.theirChecks[0] : S.theirChecks.length + ' checks, like ' + S.theirChecks[0]) + '.' : 'They have no checks right now.');
+    if (F.openNearKing.length) bits.push('Open lines next to it: ' + F.openNearKing.join(', ') + '.');
+    if (F.kingAttackers.length) bits.push(F.kingAttackers.length + ' of their pieces aim at the squares around it.');
+    if (S.theirMates.length) bits.push('Careful: ' + S.theirMates[0] + ' would be mate.');
+    G.answer = { rows: [{ h: 'Is my king safe?', p: bits.join(' ') }] };
+  } else if (kind === 'tactic') {
+    G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Looking…' }] }; renderPlay();
+    PLAY.busy = true;
+    let lines = null; try { lines = G.curLines && G.curLines.length >= 2 ? G.curLines : await evalNow(G.fen, 14, 2); } catch (e) { }
+    PLAY.busy = false;
+    const best = lines && lines[0];
+    if (!best || !best.pv || !best.pv.length) G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Stockfish is busy; ask again in a moment.' }] };
+    else {
+      const st = C.lineStory(G.fen, best.pv[0], best.pv.slice(1), 7), u = best.pv[0], pc = C.load(G.fen).get(u.slice(0, 2));
+      const forcing = /x|\+|#/.test(C.sanOf(G.fen, u)), wins = best.mate > 0 || st.net >= 2 || st.deep.net >= 2;
+      const reveal = { u, text: C.sanOf(G.fen, u) + ': ' + C.annotateLine(G.fen, best.pv, 6) + '.' };
+      if (wins && forcing) G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Yes, there is something here' + (best.mate > 0 ? ': a forced mate' : ', and it wins material') + '. Look at your ' + C.NAME[pc.type] + '. Take your time and find it.' }], reveal };
+      else if (wins) G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Not straight away. But one quiet move with your ' + C.NAME[pc.type] + ' sets something up that wins material a few moves later. Can you see what it prepares?' }], reveal };
+      else { const T = C.triggers(G.fen); G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'No: nothing wins material by force here. ' + (T.verdict === 'careful' ? T.say : 'This is a moment for a plan: improve your worst piece, or follow the idea you had.') }], reveal: null }; }
+    }
+  } else if (kind === 'compare') { G.compare = { picks: [] }; G.answer = { rows: [{ h: 'Compare two moves', p: 'Make the first move you are thinking about on the board. Nothing is played yet.' }] }; }
+  renderPlay();
+}
+async function playComparePick(u) {
+  const G = PLAY.game; if (!G || !G.compare) return;
+  G.compare.picks.push(u);
+  if (G.compare.picks.length === 1) { G.answer = { rows: [{ h: 'Compare two moves', p: 'First: ' + C.sanOf(G.fen, u) + '. Now make the second move you are thinking about.' }] }; renderPlay(); return; }
+  const [a, b] = G.compare.picks; G.compare = null;
+  G.answer = { rows: [{ h: 'Compare two moves', p: 'Checking ' + C.sanOf(G.fen, a) + ' against ' + C.sanOf(G.fen, b) + '…' }] }; renderPlay();
+  PLAY.busy = true;
+  try {
+    const A = await afterMove(G.fen, a, 13), B = await afterMove(G.fen, b, 13);
+    const [worse, better] = A.cp <= B.cp ? [A, B] : [B, A];
+    const cmp = C.compareMoves(G.fen, worse, better), tc = theCoach();
+    if (Math.abs(A.cp - B.cp) < 50) G.answer = { rows: [{ h: 'Compare two moves', p: 'Both are fine: about the same (' + C.stateWords(better.cp) + ' either way). Pick the one that fits your plan.' }, { h: cmp.mine.san, p: cmp.mine.line + '.' }, { h: cmp.better.san, p: cmp.better.line + '.' }] };
+    else { const card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null); card.rows[0].h = cmp.mine.san + ', the weaker one'; card.rows[1].h = cmp.better.san + ', the better one'; G.answer = { rows: [{ h: 'Compare two moves', p: cmp.better.san + ' is better, by ' + cmp.gap.words + '.' }].concat(card.rows.slice(0, 4)) }; }
+  } catch (e) { G.answer = { rows: [{ h: 'Compare two moves', p: 'Stockfish is busy; try again in a moment.' }] }; }
+  PLAY.busy = false; renderPlay();
 }
 function playTakeback() {
   const G = PLAY.game; if (!G || PLAY.busy) return;
@@ -7913,6 +8570,8 @@ function renderPlay() {
     '<div class="board" id="plBoard" style="max-width:520px;margin:10px auto"></div>' +
     '<p class="note" style="text-align:center">' + (G.over ? 'Game over: ' + esc(G.over.how) : PLAY.busy ? esc(c.name) + ' is thinking…' : yourTurn ? 'Your move (' + (G.you === 'w' ? 'White' : 'Black') + ')' : '') + '</p>' +
     (G.talk ? '<div class="msg co" style="margin:8px auto;max-width:560px"><div class="tx">' + esc(G.talk) + '</div></div>' : '') +
+    (G.answer ? '<div style="max-width:560px;margin:8px auto">' + cardHTML({ rows: G.answer.rows }) + (G.answer.reveal && !G.answer.shown ? '<div class="row"><button type="button" class="alt" id="plShowMe">Show me</button></div>' : '') + '</div>' : '') +
+    (yourTurn ? '<div class="chips" style="justify-content:center;max-width:560px;margin:6px auto">' + [['threat', 'What do they threaten?'], ['king', 'Is my king safe?'], ['tactic', 'Do I have a tactic?'], ['compare', 'Compare two moves']].map(([k, t]) => '<button type="button" class="alt chip" data-ask="' + k + '">' + t + '</button>').join('') + '</div>' : '') +
     (G.pendingBlunder ? '<div class="row" style="justify-content:center"><button type="button" class="go" id="plUndo">Take it back</button><button type="button" class="alt" id="plOn">Play on</button></div>' : '') +
     (!G.over ? '<div class="row" style="justify-content:center;margin:8px 0">' + '<button type="button" class="alt" id="plHint"' + (yourTurn ? '' : ' disabled') + '>Hint' + (G.hintStep ? ' (' + G.hintStep + '/3)' : '') + '</button>' + (G.teach ? '<button type="button" class="alt" id="plBack"' + (G.moves.length && !PLAY.busy ? '' : ' disabled') + '>Take back</button>' : '') + '<button type="button" class="alt" id="plResign">Resign</button></div>' : '') +
     '<p class="note" style="max-width:560px;margin:6px auto">' + esc(sanList) + '</p>';
@@ -7925,14 +8584,17 @@ function renderPlay() {
   }
   html += '</div>';
   body.innerHTML = html;
-  PLAY.board = Board($('#plBoard'), { interactive: yourTurn, onMove: u => playUserMove(u) });
+  PLAY.board = Board($('#plBoard'), { interactive: yourTurn, onMove: u => G.compare ? playComparePick(u) : playUserMove(u) });
   PLAY.board.set(G.fen, { orient: G.you, last: G.last, arrows, hint: hintSq });
   if (G.over && G.review && G.review.moments) body.querySelectorAll('.board.pm').forEach(el => { const m = G.review.moments[+el.dataset.k]; const b = Board(el); b.set(m.fen, { orient: G.you, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }] }); });
   const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
   on('plExit', () => { PLAY.on = false; renderCoach(); });
   on('plHint', playHint); on('plBack', playTakeback); on('plResign', playResign);
   on('plUndo', playTakeback); on('plOn', () => { G.pendingBlunder = null; G.talk = ''; renderPlay(); playTurn(); });
-  on('plTalk', playDiscuss); on('plAgain', () => playStart({ color: G.you, elo: G.elo, teach: G.teach }));
+  on('plTalk', playDiscuss);
+  body.querySelectorAll('[data-ask]').forEach(el => el.onclick = () => playAsk(el.dataset.ask));
+  on('plShowMe', () => { const A = G.answer; if (!A || !A.reveal) return; A.shown = true; A.rows.push({ h: 'The move', p: A.reveal.text }); renderPlay(); PLAY.board.setArrows([{ u: A.reveal.u, c: '#3a8a3a' }]); });
+  if (G.answer && G.answer.shown && G.answer.reveal) PLAY.board.setArrows([{ u: G.answer.reveal.u, c: '#3a8a3a' }]); on('plAgain', () => playStart({ color: G.you, elo: G.elo, teach: G.teach }));
 }
 function playSetupHTML(c) {
   const T = trainingStarts(), lvl = playLevel();
@@ -7956,8 +8618,237 @@ function wirePlaySetup() {
     playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label });
   };
 }
+
+/* ---------- Going through a game with your coach ----------
+   Built on COACH-BRIEF.md. One game, start to finish:
+   1. What went well, honestly (accuracy against their, how long you were ahead, your best moment).
+   2. The key moments, one at a time. At each:
+      - the coach asks its own question about what you were going for (quick answers, or your own words);
+      - coaches who teach by doing let you find the better move yourself first; the others show it;
+      - then the side-by-side from the explainer (src/explain.js): your move and what it leads to, the better move
+        and what it does about it, why the gap is that big, tactic or keep-it-simple, what to notice or calculate
+        (by how the archetype thinks), and the habit;
+      - both lines can be played out on the board, or played for real against the coach;
+      - the coach's own "your turn" closes the moment.
+   3. The habits from the game; pick one to work on.
+   Everything chess-related comes from Stockfish and the board. The model is only used if you choose to talk it over. */
+const REVIEW = { on: false };
+
+function reviewLens() { const tc = theCoach(); return tc ? C.lensFor(tc.L.personality, tc.c) : C.lensFor(null, null); }
+function reviewMoments(g) {
+  const me = g.meta.userColor;
+  const mine = g.recs.filter(r => r.side === me && !r.forced && r.best && r.uci !== r.best && r.loss >= 8);
+  return mine.sort((a, b) => b.loss - a.loss).slice(0, 4).sort((a, b) => a.i - b.i);
+}
+function sideAcc(g, side) { const a = g.recs.filter(r => r.side === side).map(r => r.acc); return a.length ? C.gameAcc(a) : null; }
+// what went well, honestly: only things that are true, and the bad news said plainly when there is little good
+function wentWell(g) {
+  const me = g.meta.userColor, op = me === 'w' ? 'b' : 'w';
+  const mine = g.recs.filter(r => r.side === me), out = [];
+  const ya = sideAcc(g, me), oa = sideAcc(g, op);
+  if (ya != null) out.push('Accuracy ' + ya.toFixed(0) + '%' + (oa != null ? ' against their ' + oa.toFixed(0) + '%' : '') + (ya >= 85 ? ': a clean game for long stretches.' : ya >= 75 ? ': solid, with a few holes.' : ': a rough one, and that\'s fine: rough games teach the most.'));
+  const ahead = mine.filter(r => r.wpBefore >= 60).length;
+  if (mine.length && ahead / mine.length >= 0.4) out.push('You were ahead for ' + ahead + ' of your ' + mine.length + ' moves' + (ahead / mine.length >= 0.7 ? ', in control most of the game.' : '.'));
+  const best = mine.filter(r => r.cls === 'Brilliant' || r.cls === 'Great').concat(mine.filter(r => r.opp && r.opp.found && r.opp.kind === 'tactic'));
+  if (best.length) { const b = best[0]; out.push('Best moment: move ' + b.fullmove + ', ' + b.san + (b.cls === 'Brilliant' || b.cls === 'Great' ? ' (' + b.cls + ')' : ', where you found the tactic') + '.'); }
+  const phases = {}; for (const r of mine) (phases[r.phase] = phases[r.phase] || []).push(r.acc);
+  const ph = Object.entries(phases).filter(([, a]) => a.length >= 5).map(([p, a]) => [p, C.gameAcc(a)]).sort((a, b) => b[1] - a[1]);
+  if (ph.length >= 2 && ph[0][1] - ph[ph.length - 1][1] >= 8) out.push('Your strongest phase was the ' + ph[0][0] + ' (' + ph[0][1].toFixed(0) + '%); the ' + ph[ph.length - 1][0] + ' (' + ph[ph.length - 1][1].toFixed(0) + '%) is where it slipped.');
+  return out;
+}
+function reviewGames() {
+  const R = ensureReport(); if (!R) return [];
+  return R.list.slice().sort((a, b) => (b.meta.endTime || 0) - (a.meta.endTime || 0)).slice(0, 20);
+}
+function reviewStart(key) {
+  const g = reviewGames().find(x => x.key === key) || reviewGames()[0]; if (!g) return;
+  Object.assign(REVIEW, { on: true, g, key: g.key, moments: reviewMoments(g), k: -1, step: 'summary', intent: null, said: '', cmp: {}, tries: 0, tryMsg: '', view: null, habits: [] });
+  renderReview();
+}
+function reviewExit() { REVIEW.on = false; renderCoach(); }
+const RM = () => REVIEW.moments[REVIEW.k];
+
+// free words to a reason ("I was scared for my king" -> safety)
+function intentFromText(t) {
+  t = (t || '').toLowerCase();
+  if (/didn'?t see|did not see|missed|overlook|forgot|blunder/.test(t)) return 'missed';
+  if (/king|castl|safe|scared|afraid|worried/.test(t)) return 'safety';
+  if (/attack|mate|check|pressure|sac/.test(t)) return 'attack';
+  if (/take|win|grab|free|material|pawn up/.test(t)) return 'material';
+  if (/save|defend|protect|hanging|escape/.test(t)) return 'save';
+  if (/develop|get .*out|bring .*in/.test(t)) return 'develop';
+  if (/push|space|advance/.test(t)) return 'push';
+  if (/trade|exchange|swap|simplif/.test(t)) return 'trade';
+  return 'unsure';
+}
+
+// the engine's view after a move, from the mover's side
+async function afterMove(fen, uci, depth) {
+  const ch = C.load(fen); if (!C.tryMove(ch, uci)) return null;
+  if (ch.isGameOver()) return { uci, pv: [], cp: ch.isCheckmate() ? 10000 : 0, mate: ch.isCheckmate() ? 1 : null };
+  const r = await Engine.analyse(ch.fen(), { depth: depth || 14, multipv: 1 });
+  const l = r.lines[0] || { cp: 0, mate: null, pv: [] };
+  return { uci, pv: l.pv || [], cp: l.mate != null ? (l.mate > 0 ? -10000 : 10000) : -l.cp, mate: l.mate != null ? -l.mate : null };
+}
+async function momentCompare(m) {
+  if (REVIEW.cmp[m.i]) return REVIEW.cmp[m.i];
+  const [a, b] = [await afterMove(m.fen, m.uci), await afterMove(m.fen, m.best)];
+  const cmp = a && b ? C.compareMoves(m.fen, a, b) : null;
+  REVIEW.cmp[m.i] = cmp; return cmp;
+}
+
+// chess words in the card become tappable: tap to see what they mean
+function withTerms(text) {
+  let h = esc(text);
+  for (const k of Object.keys(C.GLOSSARY).sort((a, b) => b.length - a.length)) {
+    const re = new RegExp('\\b(' + k.replace(/[-/]/g, '.') + ')\\b', 'i');
+    if (re.test(h)) { h = h.replace(re, '<button type="button" class="term" data-t="' + esc(k) + '">$1</button>'); }
+  }
+  return h;
+}
+function cardHTML(card) {
+  return '<div class="lcard">' + card.rows.map(r => '<p><b>' + esc(r.h) + (/[?.!]$/.test(r.h) ? '' : '.') + '</b> ' + withTerms(r.p) + '</p>').join('') + '</div>';
+}
+
+function renderReview() {
+  const body = $('#coachBody'); if (!body) return;
+  const tc = theCoach(); if (!tc || !REVIEW.g) { REVIEW.on = false; renderCoach(); return; }
+  const c = tc.c, g = REVIEW.g, lens = reviewLens(), me = g.meta.userColor;
+  const head = '<div class="row" style="justify-content:space-between;align-items:center;margin-top:10px"><div><div class="note">Going through a game with ' + esc(c.name) + '</div><b>' + esc(g.meta.result === 'win' ? 'Won' : g.meta.result === 'draw' ? 'Drew' : 'Lost') + ' vs ' + esc(g.meta.oppName || '?') + ' · ' + esc(dateStr(g.meta.endTime)) + '</b></div><button type="button" class="alt" id="rvExit">Back to ' + esc(c.name) + '</button></div>';
+  let h = '<div class="wrap">' + head;
+  const step = REVIEW.step;
+  if (step === 'summary') {
+    const ww = wentWell(g), n = REVIEW.moments.length;
+    h += '<div class="card"><h3 style="margin-top:0">What went well</h3>' + (ww.length ? '<ul>' + ww.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<p>Honestly, not much went right in this one. That makes it a good game to learn from.</p>') +
+      '<p>' + (n ? n + ' moment' + (n > 1 ? 's' : '') + ' cost you the most. We\'ll take them one at a time.' : 'No big mistakes in this game: nothing cost you more than a little. Want to look at a different one?') + '</p>' +
+      (n ? '<button type="button" class="go" id="rvNext">Start with move ' + REVIEW.moments[0].fullmove + '</button>' : '') + '</div>';
+  } else if (step === 'end') {
+    const hs = [...new Set(REVIEW.habits)];
+    h += '<div class="card"><h3 style="margin-top:0">From this game</h3>' + (hs.length ? '<p>The habits that would have caught these moments:</p><ul>' + hs.map((x, i) => '<li>' + esc(x) + ' <button type="button" class="alt chip" data-hw="' + i + '">Work on this</button></li>').join('') + '</ul><p class="note">Pick one if you like. ' + esc(c.name) + ' will ask how it went after a few games. No pressure if you don\'t.</p>' : '') +
+      '<div class="row"><button type="button" class="go" id="rvTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="rvExit2">Done</button></div></div>';
+  } else {
+    const m = RM(), cmp = REVIEW.cmp[m.i];
+    h += '<div class="note" style="margin-top:8px">Moment ' + (REVIEW.k + 1) + ' of ' + REVIEW.moments.length + ' · move ' + m.fullmove + '</div>';
+    h += '<div class="board" id="rvBoard" style="max-width:460px;margin:8px auto"></div>';
+    if (REVIEW.view) h += '<div class="row" style="justify-content:center"><button type="button" class="alt" id="rvPrev">◀</button><span class="note" id="rvViewNote">' + esc(REVIEW.view.label) + '</span><button type="button" class="alt" id="rvFwd">▶</button><button type="button" class="alt" id="rvViewEnd">Back to the moment</button></div>';
+    if (step === 'ask') {
+      h += '<p>You played <b>' + esc(m.san) + '</b> here.</p><div class="msg co" style="max-width:none"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(lens.ask) + '</div></div>' +
+        '<div class="chips">' + C.intentChoices(m.fen, m.uci).map(x => '<button type="button" class="alt chip" data-in="' + x.key + '">' + esc(x.label) + '</button>').join('') + '</div>' +
+        '<div class="row"><input id="rvSay" placeholder="Or say it in your own words" style="flex:1"><button type="button" class="go" id="rvSayGo">Tell ' + esc(c.name) + '</button></div>' +
+        '<p class="note"><button type="button" class="alt" id="rvSkip">Skip, just show me</button></p>';
+    } else if (step === 'try') {
+      h += '<div class="msg co" style="max-width:none"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(lens.tryPrompt.replace('{mine}', m.san)) + '</div></div>' +
+        (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '<p class="note">Make the move on the board.</p>') +
+        '<div class="row"><button type="button" class="alt" id="rvShow">Show me</button></div>';
+    } else if (step === 'reveal') {
+      if (!cmp) h += '<p class="note">' + esc(c.name) + ' is working through both moves with Stockfish…</p>';
+      else {
+        const card = C.lessonCard(cmp, lens, REVIEW.intent);
+        h += (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '') + cardHTML(card) +
+          '<div class="row" style="margin-top:8px"><button type="button" class="alt" id="rvLineMine">Play out ' + esc(cmp.mine.san) + '</button><button type="button" class="alt" id="rvLineBest">Play out ' + esc(cmp.better.san) + '</button><button type="button" class="alt" id="rvPlay">Play it from here vs ' + esc(c.name) + '</button></div>' +
+          '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(card.close) + '</div></div>' +
+          '<div class="row"><input id="rvAns" placeholder="Answer ' + esc(c.name) + ' (optional)" style="flex:1"><button type="button" class="alt" id="rvAnsGo">Send</button></div>' +
+          '<div class="row" style="margin:10px 0 24px"><button type="button" class="go" id="rvNext">' + (REVIEW.k + 1 < REVIEW.moments.length ? 'Next moment' : 'Finish') + '</button></div>';
+      }
+    }
+  }
+  h += '</div>';
+  body.innerHTML = h;
+  // the board
+  const bel = $('#rvBoard');
+  if (bel) {
+    const m = RM(), cmp = REVIEW.cmp[m.i];
+    const B = Board(bel, { interactive: step === 'try' && !REVIEW.view, onMove: u => reviewTry(u) });
+    if (REVIEW.view) B.set(REVIEW.view.fens[REVIEW.view.ply], { orient: me, last: REVIEW.view.ply ? REVIEW.view.moves[REVIEW.view.ply - 1] : null });
+    else B.set(m.fen, { orient: me, last: m.i > 0 ? g.recs[m.i - 1] && g.recs[m.i - 1].uci : null, arrows: step === 'reveal' && cmp ? [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }] : [] });
+  }
+  const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
+  on('rvExit', reviewExit); on('rvExit2', reviewExit);
+  on('rvNext', reviewNext);
+  body.querySelectorAll('[data-in]').forEach(el => el.onclick = () => reviewIntent(el.dataset.in, el.textContent));
+  on('rvSayGo', () => { const t = $('#rvSay').value.trim(); if (t) reviewIntent(intentFromText(t), t); });
+  on('rvSkip', () => reviewIntent(null, ''));
+  on('rvShow', () => { REVIEW.tryMsg = ''; reviewReveal(); });
+  on('rvLineMine', () => reviewView('mine')); on('rvLineBest', () => reviewView('better'));
+  on('rvPrev', () => { if (REVIEW.view.ply > 0) { REVIEW.view.ply--; renderReview(); } });
+  on('rvFwd', () => { if (REVIEW.view.ply < REVIEW.view.fens.length - 1) { REVIEW.view.ply++; renderReview(); } });
+  on('rvViewEnd', () => { REVIEW.view = null; renderReview(); });
+  on('rvPlay', () => { const m = RM(); REVIEW.on = false; playStart({ fen: m.fen, color: me, elo: playLevel(), teach: true, label: 'Move ' + m.fullmove + ' vs ' + (g.meta.oppName || '?') }); });
+  on('rvAnsGo', () => reviewTalk($('#rvAns').value.trim()));
+  on('rvTalk', () => reviewTalk(''));
+  body.querySelectorAll('[data-hw]').forEach(el => el.onclick = () => { const hs = [...new Set(REVIEW.habits)]; const t = hs[+el.dataset.hw]; const s = coachState(); s.notebook.homework.push({ text: t, at: Date.now(), done: false, type: 'review', area: null, areaLabel: null, base: null, baseN: (ensureReport() || { A: { n: 0 } }).A.n }); saveCoach(s); el.textContent = 'Added to your notebook'; el.disabled = true; });
+  body.querySelectorAll('.term').forEach(el => el.onclick = () => { const d = C.explainTerm(el.dataset.t); if (!d) return; const p = el.closest('p'); const ex = p.nextElementSibling; if (ex && ex.classList.contains('termdef')) { ex.remove(); return; } p.insertAdjacentHTML('afterend', '<p class="termdef note"><b>' + esc(d.term) + ':</b> ' + esc(d.text) + '</p>'); });
+}
+
+function reviewNext() {
+  REVIEW.view = null; REVIEW.tryMsg = ''; REVIEW.tries = 0; REVIEW.intent = null; REVIEW.said = '';
+  if (REVIEW.k + 1 >= REVIEW.moments.length) { REVIEW.step = 'end'; reviewSave(); renderReview(); return; }
+  REVIEW.k++; REVIEW.step = 'ask'; renderReview();
+  momentCompare(RM()).catch(() => { }); // start the engine work while they answer
+}
+function reviewIntent(key, said) {
+  REVIEW.intent = key; REVIEW.said = said || '';
+  if (reviewLens().reveal === 'try') { REVIEW.step = 'try'; renderReview(); }
+  else reviewReveal();
+}
+async function reviewReveal() {
+  REVIEW.step = 'reveal'; renderReview();
+  const m = RM();
+  try { await momentCompare(m); } catch (e) { REVIEW.tryMsg = 'Stockfish could not finish this one (' + e.message + '). Try again in a moment.'; }
+  const cmp = REVIEW.cmp[m.i];
+  if (cmp) { const lens = reviewLens(); REVIEW.habits.push(cmp.habit[lens.think]); }
+  if (REVIEW.on && RM() === m) renderReview();
+}
+// their attempt at the better move: checked by the engine, judged against the best
+async function reviewTry(u) {
+  const m = RM(); REVIEW.tries++;
+  REVIEW.tryMsg = 'Checking ' + C.sanOf(m.fen, u) + '…'; renderReview();
+  try {
+    const b = await afterMove(m.fen, m.best, 12), t = u === m.best ? b : await afterMove(m.fen, u, 12);
+    const lost = (C.winPct(b.cp, null) - C.winPct(t.cp, null));
+    const san = C.sanOf(m.fen, u);
+    if (u === m.best || lost < 4) { REVIEW.tryMsg = (u === m.best ? 'Yes! ' + san + ' is the move.' : san + ' works too, about as well as ' + C.sanOf(m.fen, m.best) + '.') + ' Here is why it beats ' + m.san + '.'; return reviewReveal(); }
+    const reply = t.pv[0] ? C.sanOf((() => { const c = C.load(m.fen); C.tryMove(c, u); return c.fen(); })(), t.pv[0]) : null;
+    REVIEW.tryMsg = 'Not quite: after ' + san + (reply ? ', they answer ' + reply : '') + ' and you are ' + C.stateWords(t.cp) + '. ' + (REVIEW.tries >= 2 ? 'Tap "Show me" whenever you like.' : 'One more try?');
+  } catch (e) { REVIEW.tryMsg = 'Stockfish is busy; tap "Show me".'; }
+  renderReview();
+}
+// step through a line on the board
+function reviewView(which) {
+  const m = RM(), cmp = REVIEW.cmp[m.i]; if (!cmp) return;
+  const side = which === 'mine' ? cmp.mine : cmp.better;
+  const moves = [side.uci].concat((which === 'mine' ? side.story : side.story) ? side.story.ev.slice(1).map(e => e.from + e.to) : []).slice(0, 7);
+  const ch = C.load(m.fen), fens = [ch.fen()], ok = [];
+  for (const u of moves) { if (!C.tryMove(ch, u)) break; fens.push(ch.fen()); ok.push(u); }
+  REVIEW.view = { which, moves: ok, fens, ply: 1, label: (which === 'mine' ? 'Your move: ' : 'Better: ') + C.annotateLine(m.fen, ok, 7) };
+  renderReview();
+}
+// open the chat with this moment (or the whole game) as the topic
+function reviewTalk(text) {
+  const m = REVIEW.step === 'reveal' ? RM() : null, cmp = m ? REVIEW.cmp[m.i] : null, g = REVIEW.g;
+  const facts = ['You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
+  if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
+  else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
+  COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, m.best) + ' (green).' } : null };
+  REVIEW.on = false; renderCoach();
+  coachSay(text || (m ? 'About move ' + m.fullmove + ' (' + m.san + ')…' : 'Can we talk about that game?'));
+}
+// one line in the notebook, so the coach remembers the review in later conversations
+function reviewSave() {
+  const g = REVIEW.g, s = coachState();
+  const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  s.notebook.past = (s.notebook.past || []).concat([{ at: Date.now(), text: day + ': went through the game vs ' + (g.meta.oppName || '?') + ' (moves ' + REVIEW.moments.map(m => m.fullmove + '. ' + m.san).join(', ') + '); habits: ' + [...new Set(REVIEW.habits)].slice(0, 3).join(' / ') }]).slice(-10);
+  saveCoach(s);
+}
+// the entry card on the Coach tab
+function reviewEntryHTML(c) {
+  const gs = reviewGames(); if (!gs.length) return '';
+  return '<div class="card" style="margin:10px 0"><h3 style="margin-top:0">Go through a game with ' + esc(c.name) + '</h3><p class="note">What went well, then the moments that cost you the most: what you were going for, the better move and why, and the habit that catches it.</p>' +
+    '<div class="row"><select id="rvGame" style="max-width:340px">' + gs.map(g => '<option value="' + esc(g.key) + '">' + esc((g.meta.result === 'win' ? 'Won' : g.meta.result === 'draw' ? 'Drew' : 'Lost') + ' vs ' + (g.meta.oppName || '?') + ' · ' + dateStr(g.meta.endTime) + ' · ' + reviewMoments(g).length + ' moments') + '</option>').join('') + '</select><button type="button" class="go" id="rvGo">Start</button></div></div>';
+}
+function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart };
 
 init();
 }

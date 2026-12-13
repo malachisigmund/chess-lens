@@ -118,6 +118,10 @@ function replyPlan(intent, P) {
   if (intent === 'idea') return ['Answer the move they suggested: the engine verdict with its numbers, and whether their reasoning holds.', 'Walk through the likely continuation, saying what the key moves are for.', 'Ask one question that makes them look at the position again.'];
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
+  if (intent === 'term') return ['Explain the word in your own voice, in one or two sentences, with a picture a player would recognise (the card has the plain definition, do not repeat it).', 'Offer to show it in one of their games.'];
+  if (intent === 'scan') return ['Answer their question directly, yes or no first, from what the card shows.', 'One sentence on what to keep an eye on.'];
+  if (intent === 'compare') return ['Say which move is better and the main reason in one sentence, in your voice, pointing at the card (do not repeat it).', 'Ask what made them consider the other one.'];
+  if (intent === 'walk') return ['Respond to what they said about this moment, in your own voice, using what the card showed (do not repeat it).', 'If they asked something, answer it plainly; if not, ask one question that sends them back to the board.'];
   if (intent === 'greet') return ['Greet them in your own voice, in one or two sentences.', 'Ask what they want to work on today.'];
   if (intent === 'teach-card') return ['Why this idea matters for them, in your own voice (one or two sentences, no question).'];
   if (intent === 'review-card') return ['If they already said what they were thinking, answer that; otherwise ask what they were thinking at that moment (one sentence).', 'The one principle behind the better line on the card, in plain words, without listing its moves (one sentence).'];
@@ -497,6 +501,16 @@ function analystBrief(text) {
       }
     }
   }
+  // a chess word they ask about
+  if (!out.teach && !out.card && /\b(?:what|whats|what's|mean|meaning|explain|define)\b/.test(t)) {
+    const term = C.findTerm(text), d = term && C.explainTerm(term);
+    if (d) { out.intent = 'term'; out.card = { rows: [{ h: d.term.charAt(0).toUpperCase() + d.term.slice(1), p: d.text }] }; out.facts = out.facts.filter(x => out.profile.includes(x)); }
+  }
+  // "did I need to worry?", "is my king safe?", "what do they threaten?" about the position on the board
+  const posFen = talkPosition(s);
+  if (!out.card && posFen && /worry|worried|threat|threaten|danger|safe|attack(?:ing)? me|is my king/.test(t)) {
+    const S = C.scan(posFen); out.intent = 'scan'; out.card = { rows: [{ h: 'On the board', p: C.scanText(S, { mine: true }) }] };
+  }
   out.plan = replyPlan(out.intent, PR);
   saveCoach(s);
   return out;
@@ -560,12 +574,16 @@ function toYou(x) {
 const lcFirst = x => x ? x.charAt(0).toLowerCase() + x.slice(1) : x;
 function builtinReply(c, B, text) {
   const r0 = builtinReply0(c, B, text);
-  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) || (B.intent === 'thought' && B.say) || (B.card && B.intent === 'teach') ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
+  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) || (B.intent === 'thought' && B.say) || (B.card && B.intent === 'teach') || B.intent === 'walk' ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
 }
 function builtinReply0(c, B, text) {
   const name = c.name, facts = B.facts, push = c.pushes[(coachState().chat.length / 2 | 0) % c.pushes.length];
   const pick = re => toYou(facts.find(x => re.test(x)));
   if (B.intent === 'thought' && B.say) return B.say;
+  if (B.intent === 'term') return 'Here is what it means. Want me to show it in one of your games?';
+  if (B.intent === 'scan') return 'Here is what I see on the board.';
+  if (B.intent === 'compare') return 'Here is the difference between the two.';
+  if (B.intent === 'walk') return text && !/^About move|^Can we talk/.test(text) ? 'Noted. In built-in mode I can\'t talk it through freely, so check your answer against the board: play out both lines until the difference is obvious to you. Ask me about a specific move if something still doesn\'t add up.' : 'Ask me anything about that moment: a move, a word, or why the gap is so big.';
   if (B.intent === 'greet') return 'Good to see you. What do you want to work on today?';
   if (B.intent === 'thought') {
     const dd = B.directions[0] || '';
@@ -713,7 +731,22 @@ async function coachSay0(tc, text, opening) {
   if (!s.chat.length || Date.now() - (s.lastSession || 0) > 3 * 3600e3) s.sessions++;
   if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
   // a move they suggest for the position on the board gets checked by Stockfish before the brief is written
-  let idea = null; if (!opening) { try { idea = await moveIdea(text, s); } catch (e) { } }
+  let idea = null, cmpCard = null;
+  if (!opening) {
+    const fen0 = talkPosition(s), ms = fen0 ? movesInText(text, fen0) : [];
+    if (ms.length >= 2 && ms[0].san !== ms[1].san) {
+      try {
+        const ua = ms[0].from + ms[0].to + (ms[0].promotion || ''), ub = ms[1].from + ms[1].to + (ms[1].promotion || '');
+        const A = await afterMove(fen0, ua, 13), Bm = await afterMove(fen0, ub, 13);
+        const [worse, better] = A.cp <= Bm.cp ? [A, Bm] : [Bm, A];
+        const cmp = C.compareMoves(fen0, worse, better), card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null);
+        if (Math.abs(A.cp - Bm.cp) < 50) card.rows = [{ h: 'About the same', p: 'Both keep you ' + C.stateWords(better.cp) + '. Pick the one that fits your plan.' }, { h: cmp.mine.san, p: cmp.mine.line + '.' }, { h: cmp.better.san, p: cmp.better.line + '.' }];
+        else { card.rows[0].h = cmp.mine.san + ', the weaker one'; card.rows[1].h = cmp.better.san + ', the better one'; }
+        cmpCard = { card: { rows: card.rows }, show: { fen: fen0, orient: fen0.split(' ')[1], arrows: [{ u: worse.uci, c: '#c8372d' }, { u: better.uci, c: '#3a8a3a' }], caption: cmp.better.san + ' (green) against ' + cmp.mine.san + ' (red).' } };
+      } catch (e) { }
+    }
+    if (!cmpCard) { try { idea = await moveIdea(text, s); } catch (e) { } }
+  }
   let rereadMiss = false;
   if (!opening && !idea && /\bagain\b|re-?read|my (?:last |previous |earlier )?(?:message|analysis|idea|move|reasoning)|what i (?:said|wrote|meant)/i.test(text)) {
     const em = earlierMoveMsg(s);
@@ -721,13 +754,14 @@ async function coachSay0(tc, text, opening) {
     else rereadMiss = s.chat.slice(-12).some(m => m.who === 'me' && /\b[a-h][1-8]\b/.test(m.text || ''));
   }
   const B = analystBrief(opening ? '' : text);
+  if (cmpCard) { B.intent = 'compare'; B.card = cmpCard.card; B.show = cmpCard.show; B.plan = replyPlan('compare', coachState().player); }
   if (idea) { const F = ideaFacts(idea); B.idea = idea; B.facts.push(...F.facts); B.directions.unshift(...F.dirs); if (B.intent !== 'feelings') { B.intent = 'idea'; B.plan = replyPlan('idea', coachState().player); B.directions = B.directions.filter(x => !/HOMEWORK/.test(x)); } }
   else if (!opening && (rereadMiss || /\b[a-h][1-8]\b|\b[KQRBN]x?[a-h][1-8]|\bO-O/.test(text)) && !talkPosition(coachState()) && B.intent === 'general') { B.noBoard = true; B.directions.unshift('They name moves, but no position is on the board in this conversation, so you cannot check them. Do not judge the moves. Ask which game and move it was, or suggest they tap "Go over my last loss" so the position comes up.'); }
   if (!opening && !idea && B.intent === 'general' && /on your mind|what are you thinking|what do you (?:want|wanna) to talk|anything (?:new|to tell)|^\W*(?:hi|hey|hello|yo|g'?day|morning|evening)\b/i.test(text)) {
     const R0 = ensureReport(), t = R0 ? coachAgenda(R0, coachState(), tc) : null;
     if (t) { B.intent = 'thought'; B.say = t.say || null; B.thoughtWhy = t.reasons[0]; B.facts.unshift('They asked what is on your mind. You picked: ' + t.reasons[0] + '.'); B.directions = t.directions.concat(B.directions); B.plan = replyPlan('thought', coachState().player); if (t.show) B.show = t.show; if (t.question) { const sq = coachState(); sq.openQuestion = t.question; saveCoach(sq); } }
   }
-  if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
+  if (COACH.context) { const walk = COACH.context.kind === 'walk'; B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.card = null; B.intent = walk ? 'walk' : 'review'; B.plan = replyPlan(B.intent, coachState().player); COACH.context = null; }
   if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.greet ? 'greet' : opening.thought ? 'thought' : 'checkin'; B.say = opening.say || null; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(B.intent, coachState().player); }
   if (COACH.context) B.card = null; // a played game's debrief has its own facts
   if (B.card && (B.intent === 'teach' || B.intent === 'review')) B.plan = replyPlan(B.intent + '-card', coachState().player);
@@ -808,7 +842,7 @@ function updLastBubble(t) { const els = document.querySelectorAll('#coachLog .ms
 function renderCoachLog() {
   const log = $('#coachLog'); if (!log) return;
   const s = coachState(), tc = theCoach();
-  log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? '<div class="lcard">' + m.card.rows.map(r => '<p><b>' + esc(r.h) + '.</b> ' + esc(r.p) + '</p>').join('') + '</div>' : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
+  log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? cardHTML(m.card) : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
   log.querySelectorAll('.board.cb').forEach(el => { const m = s.chat[+el.dataset.i]; const b = Board(el); b.set(m.show.fen, { orient: m.show.orient, arrows: m.show.arrows }); });
   log.scrollTop = log.scrollHeight;
   const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
@@ -825,6 +859,7 @@ function readHTML(s, c) {
 }
 function renderCoach() {
   if (typeof PLAY !== 'undefined' && PLAY.on && PLAY.game) return renderPlay();
+  if (typeof REVIEW !== 'undefined' && REVIEW.on) return renderReview();
   if (!PACK) { loadPack().then(() => { if (location.hash === '#coach') renderCoach(); }); }
   const body = $('#coachBody'); if (!body) return;
   const tc = theCoach(), s = coachState();
@@ -843,7 +878,7 @@ function renderCoach() {
     (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Waking it now uses lighter settings; if it still crashes, pick Tiny (processor): slower, but it doesn\'t use the graphics chip.</p>' : '') +
     (diag ? '<details><summary class="note">Crash details</summary><pre id="coachDiagTx" style="white-space:pre-wrap;font-size:12px;user-select:text">' + esc(diagText()) + '</pre><button type="button" class="alt" id="coachDiagCopy">Copy crash details</button></details>' : '') +
     '</div>' +
-    playSetupHTML(c) + readHTML(s, c) +
+    reviewEntryHTML(c) + playSetupHTML(c) + readHTML(s, c) +
     '<div class="row" style="justify-content:space-between;align-items:center;margin:16px 0 0"><h3 style="margin:0">Talk to ' + esc(c.name) + '</h3>' + '<button type="button" class="alt" id="coachNew"' + (s.chat.some(m => m.who === 'me') ? '' : ' hidden') + '>New conversation</button>' + '</div>' +
     '<div id="coachLog" class="chat"></div>' +
     '<div class="chips">' + ['What should I work on next?', 'Why do I keep losing?', 'Go over my last loss', 'I\'m on tilt', 'How are my openings?', 'My goal is '].map(q => '<button type="button" class="alt chip">' + esc(q) + '</button>').join('') + '</div>' +
@@ -860,13 +895,13 @@ function renderCoach() {
     if (t) { s.pending = { at: Date.now(), reasons: [t.reasons[0]], directions: t.directions, thought: t.kind, show: t.show || null, question: t.question || null, say: t.say || null }; s.lastThoughtAt = Date.now(); s.lastThought = t.kind; saveCoach(s); }
   }
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
-  coachBadge(); wirePlaySetup();
+  coachBadge(); wirePlaySetup(); wireReviewEntry();
   const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);
   const bi = $('#coachBuiltin'); if (bi) bi.onclick = () => { COACH.status = 'builtin'; COACH.msg = ''; renderCoach(); };
   const send = () => { const v = $('#coachIn').value.trim(); if (!v) return; $('#coachIn').value = ''; if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(v); };
   $('#coachSend').onclick = send;
   $('#coachIn').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
-  body.querySelectorAll('.chip').forEach(b => b.onclick = () => { const q = b.textContent; if (/ $/.test(q)) { $('#coachIn').value = q; $('#coachIn').focus(); } else { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(q); } });
+  body.querySelectorAll('.chips .chip').forEach(b => b.onclick = () => { const q = b.textContent; if (q === 'Go over my last loss') { const g = reviewGames().find(x => x.meta.result === 'loss'); if (g) return reviewStart(g.key); } if (/ $/.test(q)) { $('#coachIn').value = q; $('#coachIn').focus(); } else { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(q); } });
   body.querySelectorAll('[data-hw]').forEach(cb => cb.onchange = () => { const s2 = coachState(); s2.notebook.homework[+cb.dataset.hw].done = cb.checked; saveCoach(s2); });
   const nw = $('#coachNew'); if (nw) nw.onclick = () => { if (COACH.busy) return; const s4 = coachState(); archiveChat(s4); saveCoach(s4); renderCoach(); };
   const dc = $('#coachDiagCopy'); if (dc) dc.onclick = () => { const t = diagText(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { dc.textContent = 'Copied'; }).catch(() => { const r = document.createRange(); r.selectNodeContents($('#coachDiagTx')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); dc.textContent = 'Selected: tap Copy'; }); };

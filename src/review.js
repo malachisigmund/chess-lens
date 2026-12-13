@@ -1,0 +1,230 @@
+/* ---------- Going through a game with your coach ----------
+   Built on COACH-BRIEF.md. One game, start to finish:
+   1. What went well, honestly (accuracy against their, how long you were ahead, your best moment).
+   2. The key moments, one at a time. At each:
+      - the coach asks its own question about what you were going for (quick answers, or your own words);
+      - coaches who teach by doing let you find the better move yourself first; the others show it;
+      - then the side-by-side from the explainer (src/explain.js): your move and what it leads to, the better move
+        and what it does about it, why the gap is that big, tactic or keep-it-simple, what to notice or calculate
+        (by how the archetype thinks), and the habit;
+      - both lines can be played out on the board, or played for real against the coach;
+      - the coach's own "your turn" closes the moment.
+   3. The habits from the game; pick one to work on.
+   Everything chess-related comes from Stockfish and the board. The model is only used if you choose to talk it over. */
+const REVIEW = { on: false };
+
+function reviewLens() { const tc = theCoach(); return tc ? C.lensFor(tc.L.personality, tc.c) : C.lensFor(null, null); }
+function reviewMoments(g) {
+  const me = g.meta.userColor;
+  const mine = g.recs.filter(r => r.side === me && !r.forced && r.best && r.uci !== r.best && r.loss >= 8);
+  return mine.sort((a, b) => b.loss - a.loss).slice(0, 4).sort((a, b) => a.i - b.i);
+}
+function sideAcc(g, side) { const a = g.recs.filter(r => r.side === side).map(r => r.acc); return a.length ? C.gameAcc(a) : null; }
+// what went well, honestly: only things that are true, and the bad news said plainly when there is little good
+function wentWell(g) {
+  const me = g.meta.userColor, op = me === 'w' ? 'b' : 'w';
+  const mine = g.recs.filter(r => r.side === me), out = [];
+  const ya = sideAcc(g, me), oa = sideAcc(g, op);
+  if (ya != null) out.push('Accuracy ' + ya.toFixed(0) + '%' + (oa != null ? ' against their ' + oa.toFixed(0) + '%' : '') + (ya >= 85 ? ': a clean game for long stretches.' : ya >= 75 ? ': solid, with a few holes.' : ': a rough one, and that\'s fine: rough games teach the most.'));
+  const ahead = mine.filter(r => r.wpBefore >= 60).length;
+  if (mine.length && ahead / mine.length >= 0.4) out.push('You were ahead for ' + ahead + ' of your ' + mine.length + ' moves' + (ahead / mine.length >= 0.7 ? ', in control most of the game.' : '.'));
+  const best = mine.filter(r => r.cls === 'Brilliant' || r.cls === 'Great').concat(mine.filter(r => r.opp && r.opp.found && r.opp.kind === 'tactic'));
+  if (best.length) { const b = best[0]; out.push('Best moment: move ' + b.fullmove + ', ' + b.san + (b.cls === 'Brilliant' || b.cls === 'Great' ? ' (' + b.cls + ')' : ', where you found the tactic') + '.'); }
+  const phases = {}; for (const r of mine) (phases[r.phase] = phases[r.phase] || []).push(r.acc);
+  const ph = Object.entries(phases).filter(([, a]) => a.length >= 5).map(([p, a]) => [p, C.gameAcc(a)]).sort((a, b) => b[1] - a[1]);
+  if (ph.length >= 2 && ph[0][1] - ph[ph.length - 1][1] >= 8) out.push('Your strongest phase was the ' + ph[0][0] + ' (' + ph[0][1].toFixed(0) + '%); the ' + ph[ph.length - 1][0] + ' (' + ph[ph.length - 1][1].toFixed(0) + '%) is where it slipped.');
+  return out;
+}
+function reviewGames() {
+  const R = ensureReport(); if (!R) return [];
+  return R.list.slice().sort((a, b) => (b.meta.endTime || 0) - (a.meta.endTime || 0)).slice(0, 20);
+}
+function reviewStart(key) {
+  const g = reviewGames().find(x => x.key === key) || reviewGames()[0]; if (!g) return;
+  Object.assign(REVIEW, { on: true, g, key: g.key, moments: reviewMoments(g), k: -1, step: 'summary', intent: null, said: '', cmp: {}, tries: 0, tryMsg: '', view: null, habits: [] });
+  renderReview();
+}
+function reviewExit() { REVIEW.on = false; renderCoach(); }
+const RM = () => REVIEW.moments[REVIEW.k];
+
+// free words to a reason ("I was scared for my king" -> safety)
+function intentFromText(t) {
+  t = (t || '').toLowerCase();
+  if (/didn'?t see|did not see|missed|overlook|forgot|blunder/.test(t)) return 'missed';
+  if (/king|castl|safe|scared|afraid|worried/.test(t)) return 'safety';
+  if (/attack|mate|check|pressure|sac/.test(t)) return 'attack';
+  if (/take|win|grab|free|material|pawn up/.test(t)) return 'material';
+  if (/save|defend|protect|hanging|escape/.test(t)) return 'save';
+  if (/develop|get .*out|bring .*in/.test(t)) return 'develop';
+  if (/push|space|advance/.test(t)) return 'push';
+  if (/trade|exchange|swap|simplif/.test(t)) return 'trade';
+  return 'unsure';
+}
+
+// the engine's view after a move, from the mover's side
+async function afterMove(fen, uci, depth) {
+  const ch = C.load(fen); if (!C.tryMove(ch, uci)) return null;
+  if (ch.isGameOver()) return { uci, pv: [], cp: ch.isCheckmate() ? 10000 : 0, mate: ch.isCheckmate() ? 1 : null };
+  const r = await Engine.analyse(ch.fen(), { depth: depth || 14, multipv: 1 });
+  const l = r.lines[0] || { cp: 0, mate: null, pv: [] };
+  return { uci, pv: l.pv || [], cp: l.mate != null ? (l.mate > 0 ? -10000 : 10000) : -l.cp, mate: l.mate != null ? -l.mate : null };
+}
+async function momentCompare(m) {
+  if (REVIEW.cmp[m.i]) return REVIEW.cmp[m.i];
+  const [a, b] = [await afterMove(m.fen, m.uci), await afterMove(m.fen, m.best)];
+  const cmp = a && b ? C.compareMoves(m.fen, a, b) : null;
+  REVIEW.cmp[m.i] = cmp; return cmp;
+}
+
+// chess words in the card become tappable: tap to see what they mean
+function withTerms(text) {
+  let h = esc(text);
+  for (const k of Object.keys(C.GLOSSARY).sort((a, b) => b.length - a.length)) {
+    const re = new RegExp('\\b(' + k.replace(/[-/]/g, '.') + ')\\b', 'i');
+    if (re.test(h)) { h = h.replace(re, '<button type="button" class="term" data-t="' + esc(k) + '">$1</button>'); }
+  }
+  return h;
+}
+function cardHTML(card) {
+  return '<div class="lcard">' + card.rows.map(r => '<p><b>' + esc(r.h) + (/[?.!]$/.test(r.h) ? '' : '.') + '</b> ' + withTerms(r.p) + '</p>').join('') + '</div>';
+}
+
+function renderReview() {
+  const body = $('#coachBody'); if (!body) return;
+  const tc = theCoach(); if (!tc || !REVIEW.g) { REVIEW.on = false; renderCoach(); return; }
+  const c = tc.c, g = REVIEW.g, lens = reviewLens(), me = g.meta.userColor;
+  const head = '<div class="row" style="justify-content:space-between;align-items:center;margin-top:10px"><div><div class="note">Going through a game with ' + esc(c.name) + '</div><b>' + esc(g.meta.result === 'win' ? 'Won' : g.meta.result === 'draw' ? 'Drew' : 'Lost') + ' vs ' + esc(g.meta.oppName || '?') + ' · ' + esc(dateStr(g.meta.endTime)) + '</b></div><button type="button" class="alt" id="rvExit">Back to ' + esc(c.name) + '</button></div>';
+  let h = '<div class="wrap">' + head;
+  const step = REVIEW.step;
+  if (step === 'summary') {
+    const ww = wentWell(g), n = REVIEW.moments.length;
+    h += '<div class="card"><h3 style="margin-top:0">What went well</h3>' + (ww.length ? '<ul>' + ww.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<p>Honestly, not much went right in this one. That makes it a good game to learn from.</p>') +
+      '<p>' + (n ? n + ' moment' + (n > 1 ? 's' : '') + ' cost you the most. We\'ll take them one at a time.' : 'No big mistakes in this game: nothing cost you more than a little. Want to look at a different one?') + '</p>' +
+      (n ? '<button type="button" class="go" id="rvNext">Start with move ' + REVIEW.moments[0].fullmove + '</button>' : '') + '</div>';
+  } else if (step === 'end') {
+    const hs = [...new Set(REVIEW.habits)];
+    h += '<div class="card"><h3 style="margin-top:0">From this game</h3>' + (hs.length ? '<p>The habits that would have caught these moments:</p><ul>' + hs.map((x, i) => '<li>' + esc(x) + ' <button type="button" class="alt chip" data-hw="' + i + '">Work on this</button></li>').join('') + '</ul><p class="note">Pick one if you like. ' + esc(c.name) + ' will ask how it went after a few games. No pressure if you don\'t.</p>' : '') +
+      '<div class="row"><button type="button" class="go" id="rvTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="rvExit2">Done</button></div></div>';
+  } else {
+    const m = RM(), cmp = REVIEW.cmp[m.i];
+    h += '<div class="note" style="margin-top:8px">Moment ' + (REVIEW.k + 1) + ' of ' + REVIEW.moments.length + ' · move ' + m.fullmove + '</div>';
+    h += '<div class="board" id="rvBoard" style="max-width:460px;margin:8px auto"></div>';
+    if (REVIEW.view) h += '<div class="row" style="justify-content:center"><button type="button" class="alt" id="rvPrev">◀</button><span class="note" id="rvViewNote">' + esc(REVIEW.view.label) + '</span><button type="button" class="alt" id="rvFwd">▶</button><button type="button" class="alt" id="rvViewEnd">Back to the moment</button></div>';
+    if (step === 'ask') {
+      h += '<p>You played <b>' + esc(m.san) + '</b> here.</p><div class="msg co" style="max-width:none"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(lens.ask) + '</div></div>' +
+        '<div class="chips">' + C.intentChoices(m.fen, m.uci).map(x => '<button type="button" class="alt chip" data-in="' + x.key + '">' + esc(x.label) + '</button>').join('') + '</div>' +
+        '<div class="row"><input id="rvSay" placeholder="Or say it in your own words" style="flex:1"><button type="button" class="go" id="rvSayGo">Tell ' + esc(c.name) + '</button></div>' +
+        '<p class="note"><button type="button" class="alt" id="rvSkip">Skip, just show me</button></p>';
+    } else if (step === 'try') {
+      h += '<div class="msg co" style="max-width:none"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(lens.tryPrompt.replace('{mine}', m.san)) + '</div></div>' +
+        (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '<p class="note">Make the move on the board.</p>') +
+        '<div class="row"><button type="button" class="alt" id="rvShow">Show me</button></div>';
+    } else if (step === 'reveal') {
+      if (!cmp) h += '<p class="note">' + esc(c.name) + ' is working through both moves with Stockfish…</p>';
+      else {
+        const card = C.lessonCard(cmp, lens, REVIEW.intent);
+        h += (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '') + cardHTML(card) +
+          '<div class="row" style="margin-top:8px"><button type="button" class="alt" id="rvLineMine">Play out ' + esc(cmp.mine.san) + '</button><button type="button" class="alt" id="rvLineBest">Play out ' + esc(cmp.better.san) + '</button><button type="button" class="alt" id="rvPlay">Play it from here vs ' + esc(c.name) + '</button></div>' +
+          '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(card.close) + '</div></div>' +
+          '<div class="row"><input id="rvAns" placeholder="Answer ' + esc(c.name) + ' (optional)" style="flex:1"><button type="button" class="alt" id="rvAnsGo">Send</button></div>' +
+          '<div class="row" style="margin:10px 0 24px"><button type="button" class="go" id="rvNext">' + (REVIEW.k + 1 < REVIEW.moments.length ? 'Next moment' : 'Finish') + '</button></div>';
+      }
+    }
+  }
+  h += '</div>';
+  body.innerHTML = h;
+  // the board
+  const bel = $('#rvBoard');
+  if (bel) {
+    const m = RM(), cmp = REVIEW.cmp[m.i];
+    const B = Board(bel, { interactive: step === 'try' && !REVIEW.view, onMove: u => reviewTry(u) });
+    if (REVIEW.view) B.set(REVIEW.view.fens[REVIEW.view.ply], { orient: me, last: REVIEW.view.ply ? REVIEW.view.moves[REVIEW.view.ply - 1] : null });
+    else B.set(m.fen, { orient: me, last: m.i > 0 ? g.recs[m.i - 1] && g.recs[m.i - 1].uci : null, arrows: step === 'reveal' && cmp ? [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }] : [] });
+  }
+  const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
+  on('rvExit', reviewExit); on('rvExit2', reviewExit);
+  on('rvNext', reviewNext);
+  body.querySelectorAll('[data-in]').forEach(el => el.onclick = () => reviewIntent(el.dataset.in, el.textContent));
+  on('rvSayGo', () => { const t = $('#rvSay').value.trim(); if (t) reviewIntent(intentFromText(t), t); });
+  on('rvSkip', () => reviewIntent(null, ''));
+  on('rvShow', () => { REVIEW.tryMsg = ''; reviewReveal(); });
+  on('rvLineMine', () => reviewView('mine')); on('rvLineBest', () => reviewView('better'));
+  on('rvPrev', () => { if (REVIEW.view.ply > 0) { REVIEW.view.ply--; renderReview(); } });
+  on('rvFwd', () => { if (REVIEW.view.ply < REVIEW.view.fens.length - 1) { REVIEW.view.ply++; renderReview(); } });
+  on('rvViewEnd', () => { REVIEW.view = null; renderReview(); });
+  on('rvPlay', () => { const m = RM(); REVIEW.on = false; playStart({ fen: m.fen, color: me, elo: playLevel(), teach: true, label: 'Move ' + m.fullmove + ' vs ' + (g.meta.oppName || '?') }); });
+  on('rvAnsGo', () => reviewTalk($('#rvAns').value.trim()));
+  on('rvTalk', () => reviewTalk(''));
+  body.querySelectorAll('[data-hw]').forEach(el => el.onclick = () => { const hs = [...new Set(REVIEW.habits)]; const t = hs[+el.dataset.hw]; const s = coachState(); s.notebook.homework.push({ text: t, at: Date.now(), done: false, type: 'review', area: null, areaLabel: null, base: null, baseN: (ensureReport() || { A: { n: 0 } }).A.n }); saveCoach(s); el.textContent = 'Added to your notebook'; el.disabled = true; });
+  body.querySelectorAll('.term').forEach(el => el.onclick = () => { const d = C.explainTerm(el.dataset.t); if (!d) return; const p = el.closest('p'); const ex = p.nextElementSibling; if (ex && ex.classList.contains('termdef')) { ex.remove(); return; } p.insertAdjacentHTML('afterend', '<p class="termdef note"><b>' + esc(d.term) + ':</b> ' + esc(d.text) + '</p>'); });
+}
+
+function reviewNext() {
+  REVIEW.view = null; REVIEW.tryMsg = ''; REVIEW.tries = 0; REVIEW.intent = null; REVIEW.said = '';
+  if (REVIEW.k + 1 >= REVIEW.moments.length) { REVIEW.step = 'end'; reviewSave(); renderReview(); return; }
+  REVIEW.k++; REVIEW.step = 'ask'; renderReview();
+  momentCompare(RM()).catch(() => { }); // start the engine work while they answer
+}
+function reviewIntent(key, said) {
+  REVIEW.intent = key; REVIEW.said = said || '';
+  if (reviewLens().reveal === 'try') { REVIEW.step = 'try'; renderReview(); }
+  else reviewReveal();
+}
+async function reviewReveal() {
+  REVIEW.step = 'reveal'; renderReview();
+  const m = RM();
+  try { await momentCompare(m); } catch (e) { REVIEW.tryMsg = 'Stockfish could not finish this one (' + e.message + '). Try again in a moment.'; }
+  const cmp = REVIEW.cmp[m.i];
+  if (cmp) { const lens = reviewLens(); REVIEW.habits.push(cmp.habit[lens.think]); }
+  if (REVIEW.on && RM() === m) renderReview();
+}
+// their attempt at the better move: checked by the engine, judged against the best
+async function reviewTry(u) {
+  const m = RM(); REVIEW.tries++;
+  REVIEW.tryMsg = 'Checking ' + C.sanOf(m.fen, u) + '…'; renderReview();
+  try {
+    const b = await afterMove(m.fen, m.best, 12), t = u === m.best ? b : await afterMove(m.fen, u, 12);
+    const lost = (C.winPct(b.cp, null) - C.winPct(t.cp, null));
+    const san = C.sanOf(m.fen, u);
+    if (u === m.best || lost < 4) { REVIEW.tryMsg = (u === m.best ? 'Yes! ' + san + ' is the move.' : san + ' works too, about as well as ' + C.sanOf(m.fen, m.best) + '.') + ' Here is why it beats ' + m.san + '.'; return reviewReveal(); }
+    const reply = t.pv[0] ? C.sanOf((() => { const c = C.load(m.fen); C.tryMove(c, u); return c.fen(); })(), t.pv[0]) : null;
+    REVIEW.tryMsg = 'Not quite: after ' + san + (reply ? ', they answer ' + reply : '') + ' and you are ' + C.stateWords(t.cp) + '. ' + (REVIEW.tries >= 2 ? 'Tap "Show me" whenever you like.' : 'One more try?');
+  } catch (e) { REVIEW.tryMsg = 'Stockfish is busy; tap "Show me".'; }
+  renderReview();
+}
+// step through a line on the board
+function reviewView(which) {
+  const m = RM(), cmp = REVIEW.cmp[m.i]; if (!cmp) return;
+  const side = which === 'mine' ? cmp.mine : cmp.better;
+  const moves = [side.uci].concat((which === 'mine' ? side.story : side.story) ? side.story.ev.slice(1).map(e => e.from + e.to) : []).slice(0, 7);
+  const ch = C.load(m.fen), fens = [ch.fen()], ok = [];
+  for (const u of moves) { if (!C.tryMove(ch, u)) break; fens.push(ch.fen()); ok.push(u); }
+  REVIEW.view = { which, moves: ok, fens, ply: 1, label: (which === 'mine' ? 'Your move: ' : 'Better: ') + C.annotateLine(m.fen, ok, 7) };
+  renderReview();
+}
+// open the chat with this moment (or the whole game) as the topic
+function reviewTalk(text) {
+  const m = REVIEW.step === 'reveal' ? RM() : null, cmp = m ? REVIEW.cmp[m.i] : null, g = REVIEW.g;
+  const facts = ['You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
+  if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
+  else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
+  COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, m.best) + ' (green).' } : null };
+  REVIEW.on = false; renderCoach();
+  coachSay(text || (m ? 'About move ' + m.fullmove + ' (' + m.san + ')…' : 'Can we talk about that game?'));
+}
+// one line in the notebook, so the coach remembers the review in later conversations
+function reviewSave() {
+  const g = REVIEW.g, s = coachState();
+  const day = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  s.notebook.past = (s.notebook.past || []).concat([{ at: Date.now(), text: day + ': went through the game vs ' + (g.meta.oppName || '?') + ' (moves ' + REVIEW.moments.map(m => m.fullmove + '. ' + m.san).join(', ') + '); habits: ' + [...new Set(REVIEW.habits)].slice(0, 3).join(' / ') }]).slice(-10);
+  saveCoach(s);
+}
+// the entry card on the Coach tab
+function reviewEntryHTML(c) {
+  const gs = reviewGames(); if (!gs.length) return '';
+  return '<div class="card" style="margin:10px 0"><h3 style="margin-top:0">Go through a game with ' + esc(c.name) + '</h3><p class="note">What went well, then the moments that cost you the most: what you were going for, the better move and why, and the habit that catches it.</p>' +
+    '<div class="row"><select id="rvGame" style="max-width:340px">' + gs.map(g => '<option value="' + esc(g.key) + '">' + esc((g.meta.result === 'win' ? 'Won' : g.meta.result === 'draw' ? 'Drew' : 'Lost') + ' vs ' + (g.meta.oppName || '?') + ' · ' + dateStr(g.meta.endTime) + ' · ' + reviewMoments(g).length + ' moments') + '</option>').join('') + '</select><button type="button" class="go" id="rvGo">Start</button></div></div>';
+}
+function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
+// ?debug in the address exposes internals for testing and speed checks
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart };

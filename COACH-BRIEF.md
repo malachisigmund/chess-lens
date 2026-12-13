@@ -91,6 +91,25 @@ chess together, disagree, and want the argument settled with a reason.
     different ways in the same position. The Mastermind's likely failure was which moves he chose to calculate
     (he looked only at blocks, never at moving the king); the Magician's is not checking the opponent's threats.
 
+## Where each point lives in the code
+
+| Point | Where |
+|---|---|
+| 1. Why, by comparison | `compareMoves` in `src/explain.js`; the lesson card (`lessonCard`); "Compare two moves" in play mode; two moves named in chat |
+| 2. Start from their intention | the coach's own question (`lesson.ask` in `coaches.js`), reason chips (`intentChoices`), `judgeIntent` |
+| 3. Judgment triggers | `triggers` (tactic, careful, keep it simple), judged from the engine's lines in `compareMoves` |
+| 4. Habits for blind spots | `HABITS` (worded for players who go by feel and for players who calculate), "What do they threaten?" in play mode |
+| 5. Hunches into plans | "Do I have a tactic?" in play mode: whether, which piece, and whether a quiet move sets it up |
+| 6. Explain the words | `GLOSSARY`, tappable words in cards, "what does X mean" in chat |
+| 7. What went well | `wentWell` in `src/review.js` |
+| 8. Personality with substance | each coach's question, reveal and closing task come from its method; the model only frames cards |
+| 9. Let them try it | find-it-first coaches (`reveal: 'try'`), play the lines out, play the position against the coach |
+| 10. How each person thinks | `lensFor`: think (feel or line), lead (king or squares), tone (warm or steady) from the row's poles |
+
+The explainer is checked against positions 1 to 4 below (`compareMoves` gives those answers) and against a batch of
+real mistakes from the cached master and streamer games. When it can't find a concrete reason it says so plainly
+("this one is subtle") instead of guessing.
+
 ## Testing the coaches against this
 
 Ask the coach these, in these positions, and judge the reply against the points above. A pass needs the concrete

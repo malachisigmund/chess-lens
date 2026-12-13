@@ -569,7 +569,7 @@ function annotateLine(fen, pv, max) {
     const net = materialAfter(before, pv.slice(pv.indexOf(u), pv.indexOf(u) + 3), 3);
     if (/#/.test(m.san)) note = 'checkmate';
     else if (m.captured && prevCaptured && m.to === prevTo) note = 'recapturing';
-    else if (net <= -2 && !/O-O/.test(m.san)) note = m.captured ? 'giving the ' + NAME[m.piece] + ' for ' + (m.captured === 'p' ? 'a pawn' : 'the ' + NAME[m.captured]) : 'offering the ' + NAME[m.piece];
+    else if (net <= -2 && !/O-O/.test(m.san) && m.piece !== 'k') note = m.captured ? 'giving the ' + NAME[m.piece] + ' for ' + (m.captured === 'p' ? 'a pawn' : 'the ' + NAME[m.captured]) : 'offering the ' + NAME[m.piece];
     else if (m.captured) note = (VAL[m.captured] >= 5 ? 'snapping up the ' : 'taking the ') + NAME[m.captured];
     if (!note || /recapturing|taking/.test(note)) {
       const t = newThreats(before, u);

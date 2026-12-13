@@ -147,7 +147,7 @@ async function playUserMove(u) {
   const before = G.fen, i = G.fens.length - 1;
   const lines = G.lines ? await G.lines : null;
   if (!applyMove(u)) return;
-  G.talk = '';
+  G.talk = ''; G.answer = null; G.compare = null;
   if (G.teach && lines && lines.length) {
     // how much did that move cost? evaluate the reply position quickly
     PLAY.busy = true; renderPlay();
@@ -166,6 +166,56 @@ async function playUserMove(u) {
   }
   renderPlay();
   await playTurn();
+}
+/* ---- questions mid-game, as you would ask a coach beside the board (COACH-BRIEF.md) ----
+   Answers come from the board and Stockfish. "Do I have a tactic?" guides rather than tells: it says whether there
+   is something and which piece to look at, and shows the move only if you ask. */
+async function playAsk(kind) {
+  const G = PLAY.game; if (!G || G.over || PLAY.busy) return;
+  if (C.load(G.fen).turn() !== G.you) return;
+  G.asks = (G.asks || 0) + 1; G.compare = null;
+  const S = C.scan(G.fen), me = G.you, F = S.F[me];
+  if (kind === 'threat') G.answer = { rows: [{ h: 'What they threaten', p: C.scanText(S) }] };
+  else if (kind === 'king') {
+    const bits = ['Your king is ' + S.kingMe.text + '.'];
+    bits.push(S.theirChecks.length ? 'They have ' + (S.theirChecks.length === 1 ? 'one check: ' + S.theirChecks[0] : S.theirChecks.length + ' checks, like ' + S.theirChecks[0]) + '.' : 'They have no checks right now.');
+    if (F.openNearKing.length) bits.push('Open lines next to it: ' + F.openNearKing.join(', ') + '.');
+    if (F.kingAttackers.length) bits.push(F.kingAttackers.length + ' of their pieces aim at the squares around it.');
+    if (S.theirMates.length) bits.push('Careful: ' + S.theirMates[0] + ' would be mate.');
+    G.answer = { rows: [{ h: 'Is my king safe?', p: bits.join(' ') }] };
+  } else if (kind === 'tactic') {
+    G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Looking…' }] }; renderPlay();
+    PLAY.busy = true;
+    let lines = null; try { lines = G.curLines && G.curLines.length >= 2 ? G.curLines : await evalNow(G.fen, 14, 2); } catch (e) { }
+    PLAY.busy = false;
+    const best = lines && lines[0];
+    if (!best || !best.pv || !best.pv.length) G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Stockfish is busy; ask again in a moment.' }] };
+    else {
+      const st = C.lineStory(G.fen, best.pv[0], best.pv.slice(1), 7), u = best.pv[0], pc = C.load(G.fen).get(u.slice(0, 2));
+      const forcing = /x|\+|#/.test(C.sanOf(G.fen, u)), wins = best.mate > 0 || st.net >= 2 || st.deep.net >= 2;
+      const reveal = { u, text: C.sanOf(G.fen, u) + ': ' + C.annotateLine(G.fen, best.pv, 6) + '.' };
+      if (wins && forcing) G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Yes, there is something here' + (best.mate > 0 ? ': a forced mate' : ', and it wins material') + '. Look at your ' + C.NAME[pc.type] + '. Take your time and find it.' }], reveal };
+      else if (wins) G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'Not straight away. But one quiet move with your ' + C.NAME[pc.type] + ' sets something up that wins material a few moves later. Can you see what it prepares?' }], reveal };
+      else { const T = C.triggers(G.fen); G.answer = { rows: [{ h: 'Do I have a tactic?', p: 'No: nothing wins material by force here. ' + (T.verdict === 'careful' ? T.say : 'This is a moment for a plan: improve your worst piece, or follow the idea you had.') }], reveal: null }; }
+    }
+  } else if (kind === 'compare') { G.compare = { picks: [] }; G.answer = { rows: [{ h: 'Compare two moves', p: 'Make the first move you are thinking about on the board. Nothing is played yet.' }] }; }
+  renderPlay();
+}
+async function playComparePick(u) {
+  const G = PLAY.game; if (!G || !G.compare) return;
+  G.compare.picks.push(u);
+  if (G.compare.picks.length === 1) { G.answer = { rows: [{ h: 'Compare two moves', p: 'First: ' + C.sanOf(G.fen, u) + '. Now make the second move you are thinking about.' }] }; renderPlay(); return; }
+  const [a, b] = G.compare.picks; G.compare = null;
+  G.answer = { rows: [{ h: 'Compare two moves', p: 'Checking ' + C.sanOf(G.fen, a) + ' against ' + C.sanOf(G.fen, b) + '…' }] }; renderPlay();
+  PLAY.busy = true;
+  try {
+    const A = await afterMove(G.fen, a, 13), B = await afterMove(G.fen, b, 13);
+    const [worse, better] = A.cp <= B.cp ? [A, B] : [B, A];
+    const cmp = C.compareMoves(G.fen, worse, better), tc = theCoach();
+    if (Math.abs(A.cp - B.cp) < 50) G.answer = { rows: [{ h: 'Compare two moves', p: 'Both are fine: about the same (' + C.stateWords(better.cp) + ' either way). Pick the one that fits your plan.' }, { h: cmp.mine.san, p: cmp.mine.line + '.' }, { h: cmp.better.san, p: cmp.better.line + '.' }] };
+    else { const card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null); card.rows[0].h = cmp.mine.san + ', the weaker one'; card.rows[1].h = cmp.better.san + ', the better one'; G.answer = { rows: [{ h: 'Compare two moves', p: cmp.better.san + ' is better, by ' + cmp.gap.words + '.' }].concat(card.rows.slice(0, 4)) }; }
+  } catch (e) { G.answer = { rows: [{ h: 'Compare two moves', p: 'Stockfish is busy; try again in a moment.' }] }; }
+  PLAY.busy = false; renderPlay();
 }
 function playTakeback() {
   const G = PLAY.game; if (!G || PLAY.busy) return;
@@ -237,6 +287,8 @@ function renderPlay() {
     '<div class="board" id="plBoard" style="max-width:520px;margin:10px auto"></div>' +
     '<p class="note" style="text-align:center">' + (G.over ? 'Game over: ' + esc(G.over.how) : PLAY.busy ? esc(c.name) + ' is thinking…' : yourTurn ? 'Your move (' + (G.you === 'w' ? 'White' : 'Black') + ')' : '') + '</p>' +
     (G.talk ? '<div class="msg co" style="margin:8px auto;max-width:560px"><div class="tx">' + esc(G.talk) + '</div></div>' : '') +
+    (G.answer ? '<div style="max-width:560px;margin:8px auto">' + cardHTML({ rows: G.answer.rows }) + (G.answer.reveal && !G.answer.shown ? '<div class="row"><button type="button" class="alt" id="plShowMe">Show me</button></div>' : '') + '</div>' : '') +
+    (yourTurn ? '<div class="chips" style="justify-content:center;max-width:560px;margin:6px auto">' + [['threat', 'What do they threaten?'], ['king', 'Is my king safe?'], ['tactic', 'Do I have a tactic?'], ['compare', 'Compare two moves']].map(([k, t]) => '<button type="button" class="alt chip" data-ask="' + k + '">' + t + '</button>').join('') + '</div>' : '') +
     (G.pendingBlunder ? '<div class="row" style="justify-content:center"><button type="button" class="go" id="plUndo">Take it back</button><button type="button" class="alt" id="plOn">Play on</button></div>' : '') +
     (!G.over ? '<div class="row" style="justify-content:center;margin:8px 0">' + '<button type="button" class="alt" id="plHint"' + (yourTurn ? '' : ' disabled') + '>Hint' + (G.hintStep ? ' (' + G.hintStep + '/3)' : '') + '</button>' + (G.teach ? '<button type="button" class="alt" id="plBack"' + (G.moves.length && !PLAY.busy ? '' : ' disabled') + '>Take back</button>' : '') + '<button type="button" class="alt" id="plResign">Resign</button></div>' : '') +
     '<p class="note" style="max-width:560px;margin:6px auto">' + esc(sanList) + '</p>';
@@ -249,14 +301,17 @@ function renderPlay() {
   }
   html += '</div>';
   body.innerHTML = html;
-  PLAY.board = Board($('#plBoard'), { interactive: yourTurn, onMove: u => playUserMove(u) });
+  PLAY.board = Board($('#plBoard'), { interactive: yourTurn, onMove: u => G.compare ? playComparePick(u) : playUserMove(u) });
   PLAY.board.set(G.fen, { orient: G.you, last: G.last, arrows, hint: hintSq });
   if (G.over && G.review && G.review.moments) body.querySelectorAll('.board.pm').forEach(el => { const m = G.review.moments[+el.dataset.k]; const b = Board(el); b.set(m.fen, { orient: G.you, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }] }); });
   const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
   on('plExit', () => { PLAY.on = false; renderCoach(); });
   on('plHint', playHint); on('plBack', playTakeback); on('plResign', playResign);
   on('plUndo', playTakeback); on('plOn', () => { G.pendingBlunder = null; G.talk = ''; renderPlay(); playTurn(); });
-  on('plTalk', playDiscuss); on('plAgain', () => playStart({ color: G.you, elo: G.elo, teach: G.teach }));
+  on('plTalk', playDiscuss);
+  body.querySelectorAll('[data-ask]').forEach(el => el.onclick = () => playAsk(el.dataset.ask));
+  on('plShowMe', () => { const A = G.answer; if (!A || !A.reveal) return; A.shown = true; A.rows.push({ h: 'The move', p: A.reveal.text }); renderPlay(); PLAY.board.setArrows([{ u: A.reveal.u, c: '#3a8a3a' }]); });
+  if (G.answer && G.answer.shown && G.answer.reveal) PLAY.board.setArrows([{ u: G.answer.reveal.u, c: '#3a8a3a' }]); on('plAgain', () => playStart({ color: G.you, elo: G.elo, teach: G.teach }));
 }
 function playSetupHTML(c) {
   const T = trainingStarts(), lvl = playLevel();
@@ -280,5 +335,3 @@ function wirePlaySetup() {
     playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label });
   };
 }
-// ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState };

@@ -20,11 +20,11 @@ def read(name):
         return f.read()
 
 
-libs = '\n'.join(read(n) for n in ('chess.global.js', 'core.js', 'core2.js', 'core3.js', 'coaches.js'))
+libs = '\n'.join(read(n) for n in ('chess.global.js', 'core.js', 'core2.js', 'core3.js', 'coaches.js', 'explain.js'))
 # coach.js shares app.js's block scope: insert it before app.js's final "init();" inside the block
 _app = read('app.js'); _cut = _app.rstrip().rfind('init();')
 assert _cut > 0, 'app.js no longer ends with init(); inside its block'
-app = _app[:_cut] + read('coach.js') + '\n' + read('play.js') + '\n' + _app[_cut:]
+app = _app[:_cut] + read('coach.js') + '\n' + read('play.js') + '\n' + read('review.js') + '\n' + _app[_cut:]
 for name, code in (('libs', libs), ('app', app)):
     assert '</script' not in code.lower(), name + ' contains a closing script tag'
 html = (read('index.src.html')
