@@ -4831,8 +4831,8 @@ function annotateLine(fen, pv, max) {
     if (!note || /recapturing|taking/.test(note)) {
       const t = newThreats(before, u);
       if (t && t.mates && t.mates.length) note = (note ? note + ', and ' : '') + 'threatening mate';
+      else if (/\+/.test(m.san)) note = (note ? note + ', ' : '') + 'with check';
       else if (t && t.targets && t.targets.length) note = (note ? note + ', and ' : '') + 'targeting ' + t.targets[0].replace(/ \(undefended\)/, '');
-      else if (/\+/.test(m.san) && !note) note = 'with check';
     }
     // a quiet move's purpose, only where it can be read off the board with confidence; otherwise no note at all
     // (a wrong reason is worse than none)
@@ -7461,7 +7461,7 @@ function coachConvo(tc, B, s, opening) {
   const msgs = prior.map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: m.who === 'me' ? '[The player]\n' + m.text : m.text.replace(/\n\((?:The AI model|[^()]*'s AI model)[^]*$/, '') }));
   return (COACH.convo = { key, sys, msgs, known: new Set(prof) });
 }
-const stripNote = c => c.replace(/^\[Analyst note[^]*?\n\n(?=\[The player)/, '');
+const stripNote = c => c.replace(/\n\n\[Analyst note[^]*$/, '');
 function fitConvo(cv, userMsg, lim) {
   const size = () => estTokens(cv.sys) + estTokens(userMsg.content) + cv.msgs.reduce((a, m) => a + estTokens(m.content) + 6, 0);
   const cap = lim.ctx - lim.out - 96;
@@ -7540,7 +7540,7 @@ async function coachSay0(tc, text, opening) {
       entry.text = '';
       const cpu = COACH.model && COACH.model.cpu, lim = coachLimits();
       const cv = coachConvo(tc, B, s2, opening);
-      const userMsg = { role: 'user', content: briefText(B, cv.known) + '\n\n' + (opening ? '[The player has just opened the Coach tab. You speak first.]' : '[The player]\n' + text) };
+      const userMsg = { role: 'user', content: (opening ? '[The player has just opened the Coach tab. You speak first.]' : '[The player]\n' + text) + '\n\n' + briefText(B, cv.known) + '\n\nNow reply to the player as ' + tc.c.name + '.' };
       fitConvo(cv, userMsg, lim);
       const messages = [{ role: 'system', content: cv.sys }].concat(cv.msgs, [userMsg]);
       promptChars = messages.reduce((a, m) => a + m.content.length, 0);
@@ -7581,6 +7581,14 @@ async function coachSay0(tc, text, opening) {
   entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').trim();
   // small models run long: if the reply was cut off mid-sentence, end it at the last full sentence
   if (COACH.status === 'ready' && finish === 'length' && !/^HOMEWORK:/m.test(entry.text) && entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
+  // small models sometimes just repeat the player's message: drop the echo, and if nothing is left, say the
+  // built-in line instead (with a card, that line plus the card is a complete reply)
+  if (COACH.status === 'ready' && text) {
+    const norm = x => x.toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim(), said = norm(text);
+    const parts = entry.text.split(/(?<=[.!?])\s+/), kept = parts.filter(p => !said || norm(p) !== said && !said.includes(norm(p)) || norm(p).length < 4);
+    if (kept.length < parts.length) entry.text = kept.join(' ').trim();
+    if (entry.text.length < 12) entry.text = builtinReply(tc.c, B, text);
+  }
   const hw = /^HOMEWORK:\s*(.+)$/m.exec(entry.text);
   const s3 = coachState(); s3.chat[s3.chat.length - 1] = entry;
   if (hw) {

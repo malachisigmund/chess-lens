@@ -574,8 +574,8 @@ function annotateLine(fen, pv, max) {
     if (!note || /recapturing|taking/.test(note)) {
       const t = newThreats(before, u);
       if (t && t.mates && t.mates.length) note = (note ? note + ', and ' : '') + 'threatening mate';
+      else if (/\+/.test(m.san)) note = (note ? note + ', ' : '') + 'with check';
       else if (t && t.targets && t.targets.length) note = (note ? note + ', and ' : '') + 'targeting ' + t.targets[0].replace(/ \(undefended\)/, '');
-      else if (/\+/.test(m.san) && !note) note = 'with check';
     }
     // a quiet move's purpose, only where it can be read off the board with confidence; otherwise no note at all
     // (a wrong reason is worse than none)
