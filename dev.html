@@ -4834,8 +4834,22 @@ function annotateLine(fen, pv, max) {
       else if (t && t.targets && t.targets.length) note = (note ? note + ', and ' : '') + 'targeting ' + t.targets[0].replace(/ \(undefended\)/, '');
       else if (/\+/.test(m.san) && !note) note = 'with check';
     }
+    // a quiet move's purpose, only where it can be read off the board with confidence; otherwise no note at all
+    // (a wrong reason is worse than none)
+    if (!note && /O-O/.test(m.san)) note = 'castling the king to safety';
     if (!note && typeof C.intents === 'function') {
-      const it = C.intents(before, u); if (it) { const z = C.zIntent ? C.zIntent(it.x) : it.x; const top = Object.entries(z).sort((a, b) => b[1] - a[1])[0]; if (top && top[1] > 0.8 && INTENT_WORDS[top[0]]) note = INTENT_WORDS[top[0]]; }
+      const it = C.intents(before, u);
+      if (it) {
+        const z = C.zIntent ? C.zIntent(it.x) : it.x, top = Object.entries(z).sort((a, b) => b[1] - a[1])[0], k = top && top[1] > 0.8 ? top[0] : null;
+        const dev = (m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8');
+        if (k === 'attack') note = 'bringing a piece toward the king';
+        else if (k === 'safety' && m.piece === 'k') note = 'tucking the king away';
+        else if (k === 'simplify' && m.piece === 'q' && it.x.simplify >= 0.6) note = 'offering a queen trade';
+        else if (dev) note = 'developing the ' + NAME[m.piece];
+        else if (k === 'space' && m.piece === 'p') note = 'gaining space';
+        else if (k === 'activity' && 'nbrq'.includes(m.piece)) note = 'activating the ' + NAME[m.piece];
+        else if (k === 'prophylaxis' && top[1] > 1.5) note = 'a quiet move that stops the opponent\'s idea';
+      }
     }
     const mark = net <= -2 && /^giving the|^offering/.test(note) ? '!?' : '';
     parts.push(num + m.san + mark + (note ? ' (' + note + ')' : ''));
@@ -6905,6 +6919,7 @@ function replyPlan(intent, P) {
   if (intent === 'idea') return ['Answer the move they suggested: the engine verdict with its numbers, and whether their reasoning holds.', 'Walk through the likely continuation, saying what the key moves are for.', 'Ask one question that makes them look at the position again.'];
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
+  if (intent === 'greet') return ['Greet them in your own voice, in one or two sentences.', 'Ask what they want to work on today.'];
   if (intent === 'teach-card') return ['React to what they asked, in your own voice, in one sentence.', 'Tell them what to look at on the board, without repeating the card.', 'Ask one question about the position.'];
   if (intent === 'review-card') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Give the one principle behind the better line on the card, without repeating its moves.', 'Ask whether it makes sense or if they have questions.'];
   if (intent === 'teach') return ['Explain the idea in plain words, as you would at the board.', 'Walk through their example on the board: say what each move of the annotated line does and why it works.', 'Give the habit as something to try, not an order.', 'Ask one question about the position on the board.'];
@@ -7014,6 +7029,13 @@ function dropEngine(eng) {
   if (eng.__worker) { try { eng.__worker.terminate(); } catch (e) { } return Promise.resolve(); } // instant, and frees the graphics memory
   return eng.unload ? Promise.race([eng.unload().catch(() => { }), new Promise(r => setTimeout(r, 3000))]) : Promise.resolve();
 }
+// A freshly woken coach with an empty conversation says hello first. Besides being friendly, it lets the model read
+// the coach and the player file (most of what it ever reads) while you read the greeting, so your first question
+// only has to read your question.
+function greetOnWake(s) {
+  if (s.chat.length || s.pending) return;
+  s.pending = { at: Date.now(), greet: true, reasons: ['the player has just woken you up on the Coach tab'], directions: ['Greet them in your own voice in one or two sentences, and ask what they want to work on today. If the player file shows something pressing (a losing streak, homework waiting), you may mention it in a few words.'] };
+}
 async function wakeCpu(note) {
   await dropEngine(COACH.engine); COACH.engine = null; COACH.convo = null; COACH.speed = null;
   COACH.status = 'loading'; COACH.msg = (note ? note + ' ' : '') + 'Loading the processor model…'; renderCoach();
@@ -7022,7 +7044,7 @@ async function wakeCpu(note) {
     const w = new mod.Wllama({ default: WLLAMA_WASM });
     await w.loadModelFromHF({ repo: CPU_MODEL.repo, file: CPU_MODEL.file }, { n_ctx: 3072, n_gpu_layers: 0, progressCallback: ({ loaded, total }) => { COACH.msg = (note ? note + ' ' : '') + 'Downloading the processor model (one time only): ' + Math.round(100 * loaded / Math.max(1, total)) + '% of ' + (total / 1e9).toFixed(2) + ' GB'; updCoachStatus(); } });
     COACH.engine = { cpu: w }; COACH.model = CPU_MODEL; COACH.status = 'ready'; COACH.msg = '';
-    const s = coachState(); s.model = CPU_MODEL.id; saveCoach(s);
+    const s = coachState(); s.model = CPU_MODEL.id; greetOnWake(s); saveCoach(s);
   } catch (e) {
     COACH.engine = null; COACH.status = 'builtin'; COACH.msg = 'The processor model could not load here (' + String(e.message || e).slice(0, 120) + '), so your coach uses the built-in mode.';
   }
@@ -7046,7 +7068,7 @@ async function wakeCoach(modelId) {
       COACH.engine = await makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = p.text; updCoachStatus(); });
       COACH.capped = dev.mobile ? await capEngine(COACH.engine, GPU_BATCH) : 0;
       COACH.model = m; COACH.status = 'ready'; COACH.msg = ''; COACH.speed = null;
-      const s = coachState(); s.model = m.id; saveCoach(s);
+      const s = coachState(); s.model = m.id; greetOnWake(s); saveCoach(s);
       renderCoach(); return;
     } catch (e) {
       COACH.msg = m.label + ' did not fit on this device (' + String(e.message || e).slice(0, 120) + '). Trying a smaller one…'; updCoachStatus();
@@ -7328,6 +7350,7 @@ function builtinReply0(c, B, text) {
   const name = c.name, facts = B.facts, push = c.pushes[(coachState().chat.length / 2 | 0) % c.pushes.length];
   const pick = re => toYou(facts.find(x => re.test(x)));
   if (B.intent === 'thought' && B.say) return B.say;
+  if (B.intent === 'greet') return 'Good to see you. What do you want to work on today?';
   if (B.intent === 'thought') {
     const dd = B.directions[0] || '';
     if (/A board is shown/.test(dd)) return 'I\'ve been looking at a position and I want your opinion. What would you play here, and why? Write the move in the box.';
@@ -7369,7 +7392,7 @@ function builtinReply0(c, B, text) {
 // One line per coach reply saying what it was about, so a finished conversation can be summarised without a model.
 function topicOf(B, text, opening) {
   if (B.idea) return 'your idea ' + B.idea.san + (B.idea.err ? '' : ' (engine: ' + ideaVerdict(B.idea) + (B.idea.same ? '' : ', it preferred ' + B.idea.bestSan) + ')');
-  if (opening) return opening.thought ? opening.reasons[0] : 'a check-in on your recent games';
+  if (opening) return opening.greet ? 'a hello' : opening.thought ? opening.reasons[0] : 'a check-in on your recent games';
   if (B.thoughtWhy) return B.thoughtWhy;
   if (B.intent === 'review') { const g = B.facts.find(f => /^Game to discuss/.test(f)); return g ? g.replace(/^Game to discuss: /, 'your game: ').split(/\.\s/)[0] : 'a game review'; }
   if (B.intent === 'teach' && B.teach) return 'how ' + B.teach.theme + ' works';
@@ -7403,7 +7426,7 @@ function archiveChat(s) {
 })();
 function briefText(B, known) {
   const facts = known ? B.facts.filter(x => !known.has(x)) : B.facts;
-  const card = B.card ? '\nThe app shows the player a card under your reply, with the board (do not repeat it, re-explain it or change its moves):\n' + B.card.rows.map(r => '  ' + r.h + ': ' + r.p).join('\n') : '';
+  const card = B.card ? '\nThe app shows the player a card under your reply, with the board (do not repeat it, re-explain it or change its moves):\n' + B.card.rows.map(r => '  ' + r.h + ': ' + (r.p.length > 220 ? r.p.slice(0, 220) + '…' : r.p)).join('\n') : '';
   return '[Analyst note for this reply, private]' + (facts.length ? '\nFacts:\n- ' + facts.join('\n- ') : '') + card + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (private: follow it in order, one or two sentences per step, but write it as natural speech, with no numbers, lists or bold):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
 }
 /* ---- the model's memory of this conversation ----
@@ -7489,7 +7512,7 @@ async function coachSay0(tc, text, opening) {
     if (t) { B.intent = 'thought'; B.say = t.say || null; B.thoughtWhy = t.reasons[0]; B.facts.unshift('They asked what is on your mind. You picked: ' + t.reasons[0] + '.'); B.directions = t.directions.concat(B.directions); B.plan = replyPlan('thought', coachState().player); if (t.show) B.show = t.show; if (t.question) { const sq = coachState(); sq.openQuestion = t.question; saveCoach(sq); } }
   }
   if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
-  if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.thought ? 'thought' : 'checkin'; B.say = opening.say || null; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(opening.thought ? 'thought' : 'checkin', coachState().player); }
+  if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.greet ? 'greet' : opening.thought ? 'thought' : 'checkin'; B.say = opening.say || null; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(B.intent, coachState().player); }
   if (COACH.context) B.card = null; // a played game's debrief has its own facts
   if (B.card && (B.intent === 'teach' || B.intent === 'review')) B.plan = replyPlan(B.intent + '-card', coachState().player);
   const s2 = coachState(); s2.lastSession = Date.now();

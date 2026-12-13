@@ -577,8 +577,22 @@ function annotateLine(fen, pv, max) {
       else if (t && t.targets && t.targets.length) note = (note ? note + ', and ' : '') + 'targeting ' + t.targets[0].replace(/ \(undefended\)/, '');
       else if (/\+/.test(m.san) && !note) note = 'with check';
     }
+    // a quiet move's purpose, only where it can be read off the board with confidence; otherwise no note at all
+    // (a wrong reason is worse than none)
+    if (!note && /O-O/.test(m.san)) note = 'castling the king to safety';
     if (!note && typeof C.intents === 'function') {
-      const it = C.intents(before, u); if (it) { const z = C.zIntent ? C.zIntent(it.x) : it.x; const top = Object.entries(z).sort((a, b) => b[1] - a[1])[0]; if (top && top[1] > 0.8 && INTENT_WORDS[top[0]]) note = INTENT_WORDS[top[0]]; }
+      const it = C.intents(before, u);
+      if (it) {
+        const z = C.zIntent ? C.zIntent(it.x) : it.x, top = Object.entries(z).sort((a, b) => b[1] - a[1])[0], k = top && top[1] > 0.8 ? top[0] : null;
+        const dev = (m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8');
+        if (k === 'attack') note = 'bringing a piece toward the king';
+        else if (k === 'safety' && m.piece === 'k') note = 'tucking the king away';
+        else if (k === 'simplify' && m.piece === 'q' && it.x.simplify >= 0.6) note = 'offering a queen trade';
+        else if (dev) note = 'developing the ' + NAME[m.piece];
+        else if (k === 'space' && m.piece === 'p') note = 'gaining space';
+        else if (k === 'activity' && 'nbrq'.includes(m.piece)) note = 'activating the ' + NAME[m.piece];
+        else if (k === 'prophylaxis' && top[1] > 1.5) note = 'a quiet move that stops the opponent\'s idea';
+      }
     }
     const mark = net <= -2 && /^giving the|^offering/.test(note) ? '!?' : '';
     parts.push(num + m.san + mark + (note ? ' (' + note + ')' : ''));
