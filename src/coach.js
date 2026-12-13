@@ -271,6 +271,7 @@ async function coachSay(text, opening) {
   if (!s.chat.length || Date.now() - (s.lastSession || 0) > 3 * 3600e3) s.sessions++;
   if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
   const B = analystBrief(opening ? '' : text);
+  if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
   if (opening) { B.intent = 'checkin'; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan('checkin', coachState().player); }
   const brief = briefText(B);
   const s2 = coachState(); s2.lastSession = Date.now();
@@ -322,6 +323,7 @@ function readHTML(s, c) {
     (works.length ? '<p class="note"><b>What has worked for you:</b> ' + works.map(([k, w]) => esc(k) + ' homework ' + w.improved + ' of ' + w.tried + ' improved the skill it targeted').join('; ') + '.</p>' : '<p class="note">After 10 more analysed games, each piece of homework is checked against the skill it targeted, so ' + esc(c.name) + ' learns which kinds of work help you.</p>') + '</details>';
 }
 function renderCoach() {
+  if (typeof PLAY !== 'undefined' && PLAY.on && PLAY.game) return renderPlay();
   const body = $('#coachBody'); if (!body) return;
   const tc = theCoach(), s = coachState();
   if (!tc) { body.innerHTML = '<div class="wrap empty">Your coach is assigned with your style layer. Analyse your games first (or take the personality test on the Style tab).</div>'; return; }
@@ -332,7 +334,8 @@ function renderCoach() {
     '<div class="card"><p class="note"><b>Status:</b> ' + esc(status) + ' <span id="coachStatus">' + esc(COACH.msg || '') + '</span></p>' +
     (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">Pick for this device (recommended)</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
     '</div>' +
-    readHTML(s, c) +
+    playSetupHTML(c) + readHTML(s, c) +
+    '<h3 style="margin:16px 0 0">Talk to ' + esc(c.name) + '</h3>' +
     '<div id="coachLog" class="chat"></div>' +
     '<div class="chips">' + ['What should I work on next?', 'Why do I keep losing?', 'Go over my last loss', 'I\'m on tilt', 'How are my openings?', 'My goal is '].map(q => '<button type="button" class="alt chip">' + esc(q) + '</button>').join('') + '</div>' +
     '<div class="row"><textarea id="coachIn" rows="2" placeholder="Ask ' + esc(c.name) + ' anything: a position, a habit, how you feel about your chess…" style="flex:1"></textarea><button type="button" class="go" id="coachSend">Send</button></div>' +
@@ -343,7 +346,7 @@ function renderCoach() {
     '<p class="note" style="padding-bottom:24px">The AI only does the talking. Every fact about your games comes from Stockfish and your analysis, which the Analyst briefs it with. Small models still make mistakes in wording: if something sounds off, check it on the board. Models: Qwen3 and Qwen2.5 (Apache 2.0) and Llama 3.2 (Built with Llama), run by WebLLM, or by wllama on the processor.</p></div>';
   renderCoachLog();
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
-  coachBadge();
+  coachBadge(); wirePlaySetup();
   const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);
   const bi = $('#coachBuiltin'); if (bi) bi.onclick = () => { COACH.status = 'builtin'; COACH.msg = ''; renderCoach(); };
   const send = () => { const v = $('#coachIn').value.trim(); if (!v) return; $('#coachIn').value = ''; if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(v); };
