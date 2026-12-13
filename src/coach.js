@@ -98,6 +98,7 @@ function coachBadge() { const a = document.querySelector('nav.tabs a[data-v="coa
 function replyPlan(intent, P) {
   const hot = P && (P.tilt >= 0.5 || P.streak <= -3);
   if (intent === 'feelings' || hot) return ['Acknowledge how they feel in one sentence, in your own manner.', 'Give one small, fixable thing for the next game.', 'Ask one question about how they are.'];
+  if (intent === 'idea') return ['Answer the move they suggested: the engine verdict with its numbers, and whether their reasoning holds.', 'Walk through the likely continuation, saying what the key moves are for.', 'Ask one question that makes them look at the position again.'];
   if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the brief, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
   if (intent === 'plan') return ['Name the one focus area from the brief, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
   if (intent === 'openings') return ['Say what the opening numbers in the brief show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
@@ -160,6 +161,20 @@ async function wakeCoach(modelId) {
 }
 
 
+// WebLLM errors that mean the model is gone (the GPU device was lost and the runtime disposed), not a bad request
+const deadEngine = e => /dispos|device (?:was )?lost|devicelost|not loaded|destroyed|instance/i.test(String(e && (e.name + ' ' + e.message) || e));
+async function reviveGpu(name) {
+  const m = COACH.model; if (!m || m.cpu) throw new Error('no graphics model to restart');
+  const old = COACH.engine; COACH.engine = null;
+  // unloading a dead engine can hang on the lost device, so don't wait long for it
+  try { if (old && old.unload) await Promise.race([old.unload().catch(() => { }), new Promise(r => setTimeout(r, 3000))]); } catch (e) { }
+  COACH.msg = 'Restarting ' + name + '\'s AI model (the browser shut it down while the tab was in the background; no download needed)…'; updCoachStatus();
+  const dev = await coachDevice(); if (!dev.gpu) throw new Error('WebGPU is not available right now');
+  const webllm = await import(WEBLLM_URL);
+  COACH.engine = await webllm.CreateMLCEngine(mlcId(m, dev.f16), { initProgressCallback: p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); } });
+  COACH.msg = ''; updCoachStatus();
+}
+
 /* ---- a mind of their own ----
    Once a day, when you open the Coach tab with nothing else waiting, your coach brings something up unprompted.
    What it picks depends on who it is: studious coaches care about openings and homework, playful ones set you a
@@ -205,7 +220,63 @@ function answerCheck(text, s) {
   if (!m) return null;
   const u = m.from + m.to + (m.promotion || '');
   s.openQuestion = null;
-  return u === q.played ? 'They answered ' + m.san + ', exactly what ' + q.gm + ' played. Tell them, and ask why they chose it.' : q.alts.includes(u) ? 'They answered ' + m.san + '. ' + q.gm + ' played ' + q.playedSan + ', but ' + m.san + ' was about as good. Say so, and compare the two ideas.' : 'They answered ' + m.san + '. ' + q.gm + ' played ' + q.playedSan + ', and ' + m.san + ' was weaker by the engine. Show them the difference in ideas, kindly but honestly.';
+  const kind = u === q.played ? 'same' : q.alts.includes(u) ? 'alt' : 'weaker';
+  return { kind, san: m.san, gm: q.gm, playedSan: q.playedSan, dir: kind === 'same' ? 'They answered ' + m.san + ', exactly what ' + q.gm + ' played. Tell them, and ask why they chose it.' : kind === 'alt' ? 'They answered ' + m.san + '. ' + q.gm + ' played ' + q.playedSan + ', but ' + m.san + ' was about as good. Say so, and compare the two ideas.' : 'They answered ' + m.san + '. ' + q.gm + ' played ' + q.playedSan + ', and ' + m.san + ' was weaker by the engine. Show them the difference in ideas, kindly but honestly.' };
+}
+// The position being talked about: an open question the coach set, or the board under one of its recent replies.
+function talkPosition(s) {
+  if (s.openQuestion && s.openQuestion.fen) return s.openQuestion.fen;
+  for (let i = s.chat.length - 1, k = 0; i >= 0 && k < 5; i--, k++) { const m = s.chat[i]; if (m.who === 'co' && m.show && m.show.fen) return m.show.fen; }
+  return null;
+}
+// Moves the player names in their message that are legal in that position, in the order written:
+// coordinates (c4-c5, c4c5, c4 to c5) or SAN (c5, Nf3, nf3, cxd5, O-O). A lower-case b is a file, never a bishop.
+function movesInText(text, fen) {
+  const ch = C.load(fen); if (!ch || !text) return [];
+  const legal = ch.moves({ verbose: true }), found = [];
+  const coord = /\b([a-h][1-8])\s*(?:-|–|x|to)?\s*([a-h][1-8])(?:=?([qrbnQRBN]))?\b/g;
+  for (const x of text.matchAll(coord)) {
+    const m = legal.find(v => v.from === x[1] && v.to === x[2] && (!v.promotion || v.promotion === (x[3] || 'q').toLowerCase()));
+    if (m) found.push([x.index, m]);
+  }
+  const rest = text.replace(coord, s0 => ' '.repeat(s0.length));
+  const norm = t => t.replace(/[+#!?]/g, '').replace(/0-0-0/g, 'O-O-O').replace(/0-0/g, 'O-O').replace(/^[kqrn](?=[a-h1-8x])/, c => c.toUpperCase()).replace(/=?([qrbn])$/i, (z, p) => '=' + p.toUpperCase());
+  for (const x of rest.matchAll(/(?:^|[^\w-])(O-O-O|O-O|0-0-0|0-0|[KQRBNkqrn]?[a-h]?[1-8]?x?[a-h][1-8](?:=?[QRBNqrbn])?)(?![\w-])/g)) {
+    const t = norm(x[1]);
+    const m = legal.find(v => v.san.replace(/[+#]/g, '') === t);
+    if (m) found.push([x.index, m]);
+  }
+  const seen = new Set();
+  return found.sort((a, b) => a[0] - b[0]).map(f => f[1]).filter(m => !seen.has(m.san) && seen.add(m.san));
+}
+// The Analyst checks a move the player suggests with Stockfish on this device, so the coach answers their idea
+// with facts instead of guessing. Gives up quietly if the engine is busy or slow.
+async function moveIdea(text, s) {
+  const fen = talkPosition(s); if (!fen || !text || typeof Engine === 'undefined') return null;
+  const mv = movesInText(text, fen)[0]; if (!mv) return null;
+  const u = mv.from + mv.to + (mv.promotion || ''), side = fen.split(' ')[1] === 'w' ? 'White' : 'Black';
+  const within = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('engine busy')), ms))]);
+  try {
+    const best = (await within(Engine.analyse(fen, { depth: 12, multipv: 1 }), 25000)).lines[0];
+    const bestU = best && best.pv && best.pv[0], wpBest = best ? C.winPct(best.cp, best.mate) : 50;
+    const out = { fen, side, san: mv.san, u, bestU, bestSan: bestU ? C.sanOf(fen, bestU) : null, wpBest, same: u === bestU, bestLine: best ? C.annotateLine(fen, best.pv, 5) : '' };
+    if (out.same) { out.wpMove = wpBest; out.line = out.bestLine; return out; }
+    const ch = C.load(fen); ch.move(mv.san); const after = ch.fen(), term = C.terminalOf(ch);
+    if (term) { out.wpMove = term === 'mate' ? 100 : 50; out.line = ''; return out; }
+    const r = (await within(Engine.analyse(after, { depth: 11, multipv: 1 }), 25000)).lines[0];
+    out.wpMove = r ? 100 - C.winPct(r.cp, r.mate) : 50;
+    out.line = C.annotateLine(fen, [u].concat(r && r.pv ? r.pv : []), 6);
+    return out;
+  } catch (e) { return { fen, side, san: mv.san, u, err: String(e.message || e) }; }
+}
+function ideaFacts(I) {
+  if (I.err) return { facts: ['The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). The engine could not check it just now.'], dirs: ['Respond to their idea, ' + I.san + ', and their reasoning. You have no engine verdict on it, so do not claim one: say what you would look at, and suggest they check it on the board.'] };
+  const gap = I.wpBest - I.wpMove;
+  const verdict = I.same ? 'it is the engine\'s top choice' : gap <= 3 ? 'about as good as the engine\'s top choice' : gap <= 10 ? 'playable, a little behind the top choice' : gap <= 20 ? 'a mistake' : 'a serious mistake';
+  return {
+    facts: ['The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). Stockfish check on this device: after ' + I.san + ' their winning chances are ' + Math.round(I.wpMove) + '%' + (I.same ? '' : '; the engine\'s top choice ' + I.bestSan + ' keeps ' + Math.round(I.wpBest) + '%') + '. Verdict: ' + verdict + '.' + (I.line ? ' Likely continuation after ' + I.san + ', annotated: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' The engine\'s line instead: ' + I.bestLine + '.' : '')],
+    dirs: ['Respond to their idea, ' + I.san + ', first and specifically: give the verdict with its numbers, and say whether the reasoning in their message holds up on the board. If the continuation refutes it, show the refuting move and what it is for. Do not set homework in this reply.']
+  };
 }
 
 /* ---- the Analyst ---- */
@@ -247,16 +318,16 @@ function analystBrief(text) {
   if (hw.length) { f('Homework you set: ' + hw.map(h => h.text).join('; ') + '.'); if (s.chat.length && Date.now() - (s.lastSession || 0) > 3 * 3600e3) d('New session: you may ask, without pressure, whether the homework helped. If it was not done, that is fine: ask what would suit them better.'); }
   // feelings
   if (/tilt|frustrat|angry|annoy|sad|depress|hate|give up|quit|stress|nervous|anxious|scared|burn/.test(t)) { s.moodAt = Date.now(); out.intent = 'feelings'; d('They are telling you how they feel. Respond to that first, as a person, in your own manner, before any chess advice.'); }
-  const ans = answerCheck(text, s); if (ans) { out.intent = 'review'; d(ans); }
+  const ans = answerCheck(text, s); if (ans) { out.intent = 'review'; out.ans = ans; d(ans.dir); }
   // topic retrieval
-  if (/open|repertoire|e4|d4|sicilian|london|gambit/.test(t)) {
+  if (/\bopening|repertoire|\be4\b|\bd4\b|sicilian|london|gambit/.test(t)) {
     out.intent = out.intent === 'feelings' ? out.intent : 'openings';
     const ops = Object.values(A.openings).filter(o => o.n >= 3).map(o => Object.assign({ pct: o.score / o.n }, o)).sort((a, b) => b.pct - a.pct);
     if (ops.length) f('Openings (score, games): best ' + ops.slice(0, 2).map(o => (o.color === 'w' ? 'White ' : 'Black ') + o.name + ' ' + pctS(o.pct) + ' of ' + o.n).join(', ') + '; worst ' + ops.slice(-2).map(o => (o.color === 'w' ? 'White ' : 'Black ') + o.name + ' ' + pctS(o.pct) + ' of ' + o.n).join(', ') + '. Opening accuracy ' + (M.you.opening != null ? M.you.opening.toFixed(1) : '–') + ' vs peers ' + (M.peers.opening != null ? M.peers.opening.toFixed(1) : '–') + '.');
     P && f('Openings Chess.com suggests for their row: ' + P.openings.join(', ') + '.');
   }
   if (/endgame|ending|convert|winning position/.test(t)) f('Endgame accuracy ' + (M.you.endgame != null ? M.you.endgame.toFixed(1) : '–') + ' vs peers ' + (M.peers.endgame != null ? M.peers.endgame.toFixed(1) : '–') + '; converted winning positions ' + pctS(M.you.conversion) + ' vs peers ' + pctS(M.peers.conversion) + '.');
-  if (/time|clock|flag|fast|slow|blitz/.test(t)) f('Accuracy with little time left ' + (M.you.lowTime != null ? M.you.lowTime.toFixed(1) : '–') + ' vs peers ' + (M.peers.lowTime != null ? M.peers.lowTime.toFixed(1) : '–') + '; lost on time ' + M.you.timeouts + ' times.');
+  if (/\btime (?:trouble|pressure|scramble|management)|\bclock|\bflag|lost on time|\bblitz|\bbullet|\bplay(?:ing)? (?:too )?(?:fast|slow)/.test(t)) f('Accuracy with little time left ' + (M.you.lowTime != null ? M.you.lowTime.toFixed(1) : '–') + ' vs peers ' + (M.peers.lowTime != null ? M.peers.lowTime.toFixed(1) : '–') + '; lost on time ' + M.you.timeouts + ' times.');
   if (/tactic|puzzle|fork|pin|combination|sacrific/.test(t)) { const pf = R.PF.slice(0, 3); if (pf.length) f('Puzzle themes to drill: ' + pf.map(x => x.theme + ' (' + x.why + ')').join(' | ') + '.'); if (R.SP) f('Sacrifices: they play ' + (R.SP.you.perGame * 10).toFixed(1) + ' per 10 games (peers ' + (R.SP.peers.perGame * 10).toFixed(1) + '), ' + pctS(R.SP.you.sound) + ' of them sound.'); }
   if (/last game|my game|review|went wrong|lost|loss|blunder|mistake/.test(t) && recent.length) {
     out.intent = out.intent === 'feelings' ? out.intent : 'review';
@@ -266,7 +337,8 @@ function analystBrief(text) {
     f('Game to discuss: ' + g.meta.result + ' vs ' + g.meta.oppName + ' (' + (g.meta.oppRating || '?') + '), ' + dateStr(g.meta.endTime) + '.' + (worst && worst.loss >= 8 ? ' Their biggest mistake: move ' + worst.fullmove + ' ' + worst.san + ' (' + worst.cls + ', winning chances ' + Math.round(worst.wpBefore) + '% → ' + Math.round(worst.wpAfter) + '%); the engine preferred ' + C.sanOf(worst.fen, worst.best) + '.' + (worst.allowed && worst.allowed.length ? ' It allowed: ' + worst.allowed.join(', ') + '.' : '') + (worst.best ? ' The better line, annotated: ' + C.annotateLine(worst.fen, (g.evals && g.evals[worst.i] && g.evals[worst.i].pv) || [worst.best], 5) + '.' : '') : ' No big mistakes in it.'));
     if (worst && worst.loss >= 8) { out.show = { fen: worst.fen, orient: g.meta.userColor, arrows: [{ u: worst.uci, c: '#c8372d' }, { u: worst.best, c: '#3a8a3a' }], caption: 'Move ' + worst.fullmove + ': you played ' + worst.san + ' (red); the engine preferred ' + C.sanOf(worst.fen, worst.best) + ' (green).' }; d('A board with this position is shown under your reply. Ask what they were thinking before you explain.'); }
   }
-  if (/what should i|work on|improve|plan|train|study|next/.test(t)) { out.intent = out.intent === 'feelings' ? out.intent : 'plan'; const g = typeof layerGaps === 'function' && R.layer ? layerGaps(C.layerFor(R.layer.id), R) : []; if (g.length) f('Skills their row relies on where they trail peers: ' + g.map(x => x.label).join(', ') + '.'); d('Give one concrete next step and, if it fits, set it as homework (end with a line HOMEWORK: ...).'); }
+  // (not bare "next" or "plan": "next time I'd play c5" or "my plan was..." are about a position, not a training plan)
+  if (/what should i|work on|\bimprove|training plan|study plan|make (?:me )?a plan|\btrain(?:ing)?\b|\bstudy\b|what (?:do|should) i (?:do|work) next|what next|next step/.test(t)) { out.intent = out.intent === 'feelings' ? out.intent : 'plan'; const g = typeof layerGaps === 'function' && R.layer ? layerGaps(C.layerFor(R.layer.id), R) : []; if (g.length) f('Skills their row relies on where they trail peers: ' + g.map(x => x.label).join(', ') + '.'); d('Give one concrete next step and, if it fits, set it as homework (end with a line HOMEWORK: ...).'); }
   // capture facts the player states about themself (kept in the notebook)
   const m1 = /\b(?:my goal is|i want to|i'd like to|i would like to)\s+([^.!?]{3,120})/i.exec(text || ''); if (m1) nb.goals.push(m1[1].trim());
   const m2 = /\bi (?:struggle|have trouble|keep|always|can't|cannot)\s+([^.!?]{3,120})/i.exec(text || ''); if (m2) nb.struggles.push(m2[0].trim());
@@ -312,6 +384,15 @@ function builtinReply0(c, B, text) {
     const hwLine = B.directions.find(x => /^Homework result/.test(x)); if (hwLine) bits.push(hwLine.replace(/^Homework result: /, 'Your homework ').replace(/ Tell them\.$/, ''));
     return bits.join(' ') + ' How are you feeling about your chess right now?';
   }
+  if (B.idea && B.intent !== 'feelings') {
+    const I = B.idea, r = Math.round, gap = I.wpBest - I.wpMove;
+    const gmSay = B.ans ? (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.gm + ' played ' + B.ans.playedSan + ' here. ') : '';
+    if (I.err) return gmSay + 'I couldn\'t get the engine to check ' + I.san + ' just now (it may be busy with an analysis). Ask me again in a moment, or try it on the board in the Analyse tab.';
+    const head = I.same ? I.san + ' is the engine\'s top choice too, keeping your winning chances at ' + r(I.wpBest) + '%.' : gap <= 3 ? I.san + ' holds up: ' + r(I.wpMove) + '% winning chances, level with the engine\'s top choice ' + I.bestSan + ' (' + r(I.wpBest) + '%).' : gap <= 10 ? I.san + ' is playable, a little behind ' + I.bestSan + ': ' + r(I.wpMove) + '% winning chances against ' + r(I.wpBest) + '%.' : I.san + (gap <= 20 ? ' is a mistake here' : ' doesn\'t work here') + ': your winning chances drop to ' + r(I.wpMove) + '%, where ' + I.bestSan + ' keeps ' + r(I.wpBest) + '%.';
+    return gmSay + head + (I.line ? ' What the engine expects: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' Its line with ' + I.bestSan + ': ' + I.bestLine + '.' : '') + ' Look again: what does your opponent want to do after ' + I.san + '?';
+  }
+  if (B.ans && B.intent !== 'feelings') return (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.kind === 'alt' ? B.ans.gm + ' played ' + B.ans.playedSan + ', but ' + B.ans.san + ' is about as good. ' : B.ans.gm + ' played ' + B.ans.playedSan + '; the engine rates ' + B.ans.san + ' lower. ') + 'Why did you choose ' + B.ans.san + '?';
+  if (B.noBoard) return 'I can\'t see that position, so I can\'t check the move for you yet. Tap "Go over my last loss" and I\'ll put the board up, or tell me: which game and move number was it?';
   if (B.intent === 'feelings') return '(' + name + ' ' + lcFirst(c.afterLoss) + ') ' + (pick(/^Last/) || '') + ' One thing for the next game: ' + lcFirst(push) + '.';
   if (B.intent === 'review') return (pick(/^Game to discuss/) || 'I need an analysed game to look at.') + ' What were you thinking at that moment?';
   if (B.intent === 'openings') return (pick(/^Openings/) || 'I don\'t have enough games per opening yet.') + ' ' + (pick(/^Openings Chess.com/) || '');
@@ -327,20 +408,30 @@ function briefText(B) {
 }
 async function coachSay(text, opening) {
   const tc = theCoach(); if (!tc || COACH.busy) return;
+  COACH.busy = true;
+  try { await coachSay0(tc, text, opening); } finally { COACH.busy = false; renderCoachLog(); }
+}
+async function coachSay0(tc, text, opening) {
   const s = coachState();
   if (!s.chat.length || Date.now() - (s.lastSession || 0) > 3 * 3600e3) s.sessions++;
   if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
+  // a move they suggest for the position on the board gets checked by Stockfish before the brief is written
+  let idea = null; if (!opening) { try { idea = await moveIdea(text, s); } catch (e) { } }
   const B = analystBrief(opening ? '' : text);
+  if (idea) { const F = ideaFacts(idea); B.idea = idea; B.facts.push(...F.facts); B.directions.unshift(...F.dirs); if (B.intent !== 'feelings') { B.intent = 'idea'; B.plan = replyPlan('idea', coachState().player); B.directions = B.directions.filter(x => !/HOMEWORK/.test(x)); } }
+  else if (!opening && /\b[a-h][1-8]\b|\b[KQRBN]x?[a-h][1-8]|\bO-O/.test(text) && !talkPosition(coachState()) && B.intent === 'general') { B.noBoard = true; B.directions.unshift('They name moves, but no position is on the board in this conversation, so you cannot check them. Do not judge the moves. Ask which game and move it was, or suggest they tap "Go over my last loss" so the position comes up.'); }
   if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
   if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.thought ? 'thought' : 'checkin'; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(opening.thought ? 'thought' : 'checkin', coachState().player); }
   const brief = briefText(B);
   const s2 = coachState(); s2.lastSession = Date.now();
   const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null };
   s2.chat.push(entry); saveCoach(s2);
-  COACH.busy = true; renderCoachLog();
+  renderCoachLog();
+  for (let attempt = 0; ; attempt++) {
   try {
     if (COACH.status === 'ready' && COACH.engine) {
-      const hist = s2.chat.slice(-11, opening ? -1 : -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: m.text }));
+      entry.text = '';
+      const hist = s2.chat.slice(-11, opening ? -1 : -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: (m.text || '').replace(/\n\((?:The AI model|[^()]*'s AI model)[^]*$/, '') }));
       const messages = [{ role: 'system', content: coachSystem(tc.c, tc.L.personality) + '\n\n' + brief }].concat(hist, [{ role: 'user', content: opening ? '(The player has just opened the Coach tab. Start the conversation.)' : text }]);
       const req = { messages, stream: true, temperature: 0.7, max_tokens: 220 };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
@@ -348,7 +439,19 @@ async function coachSay(text, opening) {
       const chunks = COACH.model && COACH.model.cpu ? await COACH.engine.cpu.createChatCompletion(req) : await COACH.engine.chat.completions.create(req);
       for await (const ch of chunks) { entry.text += (ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content) || ''; updLastBubble(entry.text); }
     } else entry.text = builtinReply(tc.c, B, text);
-  } catch (e) { entry.text = builtinReply(tc.c, B, text) + '\n(The AI model stopped: ' + String(e.message || e).slice(0, 100) + '. That reply came from the built-in coach.)'; }
+    break;
+  } catch (e0) {
+    let e = e0;
+    const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e);
+    // the browser shut the model down (usually on phones, after the tab was in the background): restart it from
+    // the cached files and try the same reply once more
+    if (dead && attempt === 0) { entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
+    if (dead) { COACH.engine = null; COACH.status = 'builtin'; COACH.msg = ''; }
+    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model stopped' + (dead ? ': the browser shut it down, which phones do to save memory when a tab is in the background. Tap Wake ' + tc.c.name + ' above to start it again (no download).' : ' (' + String(e.message || e).slice(0, 100) + ').') + ' That reply came from the built-in coach.)';
+    if (dead) renderCoach();
+    break;
+  }
+  }
   entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   // small models run long: if the reply was cut off mid-sentence, end it at the last full sentence
   if (COACH.status === 'ready' && !/^HOMEWORK:/m.test(entry.text) && entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
@@ -359,7 +462,7 @@ async function coachSay(text, opening) {
     s3.notebook.homework.push({ text: hw[1].trim(), at: Date.now(), done: false, type: hwType(hw[1]), area: foc ? foc.key : null, areaLabel: foc ? foc.label : null, base: sk ? sk.score : null, baseN: R ? R.A.n : 0 });
   }
   if (opening) s3.pending = null;
-  saveCoach(s3); COACH.busy = false; renderCoachLog();
+  saveCoach(s3);
 }
 
 /* ---- the Coach view ---- */
