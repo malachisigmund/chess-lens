@@ -5631,7 +5631,16 @@ function lineStory(fen, first, pv, n) {
   const ch = load(fen); if (!ch) return null;
   const me = ch.turn(), b0 = balance(ch, me);
   const plies = [first].concat(pv || []).slice(0, n || 7);
-  const deep = (() => { const d = load(fen); const all = [first].concat(pv || []).slice(0, 12); let k = -1; for (let i = 0; i < all.length; i++) { const b = balance(d, me); if (!tryMove(d, all[i])) break; if (k < 0 && balance(d, me) !== b && i >= 3) k = i; } return { net: balance(d, me) - b0, at: k, moves: all, fen: d.fen() }; })();
+  const deep = (() => {
+    const d = load(fen); const all = [first].concat(pv || []).slice(0, 12); let k = -1, quietNet = 0, quietFen = d.fen(), quietAt = 0;
+    for (let i = 0; i < all.length; i++) {
+      const b = balance(d, me); const m = tryMove(d, all[i]); if (!m) break;
+      if (k < 0 && balance(d, me) !== b && i >= 3) k = i;
+      const next = all[i + 1] && load(d.fen()); const nm2 = next && tryMove(next, all[i + 1]);
+      if (!m.captured && !(nm2 && nm2.captured)) { quietNet = balance(d, me) - b0; quietFen = d.fen(); quietAt = i; } // a quiet point: no capture now or next
+    }
+    return { net: quietNet, at: k >= 0 && k <= quietAt ? k : -1, moves: all.slice(0, quietAt + 1), fen: quietFen };
+  })();
   const ev = [], caps = [], chased = [];
   let prev = null;
   for (let i = 0; i < plies.length; i++) {
@@ -5735,20 +5744,9 @@ function mechanism(fen, mine, better) {
   }
   if (!out.length && A.caps.length && A.net < 0) out.push({ kind: 'loss', text: 'after ' + mine.san + ': ' + capWords(A) + '. ' + cap(netWords(A.net)) });
   // the damage comes a few moves later: show the line up to the point where material changes hands
-  if (!out.length && A.deep.net < 0 && A.deep.net < B.deep.net && A.deep.at > 0) {
+  if (!out.length && A.deep.net < 0 && A.deep.net < B.deep.net && A.deep.at > 0 && (mine.cp == null || mine.cp <= -100 || (better.cp != null && better.cp - mine.cp >= 150))) {
     const ln = C.annotateLine(fen, A.deep.moves.slice(0, A.deep.at + 1), A.deep.at + 1);
     out.push({ kind: 'later', text: 'nothing is lost straight away, but the line runs ' + ln + ', and by then you are ' + matSay(A.deep.net) + ' down' });
-  }
-  // no material in it: the difference is in the position the two lines leave
-  if (!out.length && A.deep.net === B.deep.net) {
-    const fa = A.Fd[me], fb = B.Fd[me], oa = A.Fd[op], ob = B.Fd[op], bits = [];
-    if (fa.kingDanger - fb.kingDanger >= 10) bits.push('your king is more exposed');
-    if (oa.mobility - ob.mobility >= 8) bits.push('their pieces get much more room');
-    if (fb.mobility - fa.mobility >= 8) bits.push('your pieces have less room');
-    const weak = f => f.pawns.isolated.length + f.pawns.doubled.length + f.pawns.backward.length;
-    if (weak(fa) - weak(fb) >= 1) bits.push('your pawns end up weaker');
-    if (oa.pawns.passed.length > ob.pawns.passed.length) bits.push('they get a passed pawn');
-    if (bits.length) out.push({ kind: 'position', text: 'no material changes hands. The difference is the position it leaves: after ' + mine.san + ', ' + bits.join(', ') });
   }
   // what the better move does about it
   const fix = [];
@@ -5776,6 +5774,17 @@ function mechanism(fen, mine, better) {
   if (c0.inCheck() && b0 && !a0.captured && a0.piece !== 'k' && b0.piece === 'k') fix.push({ kind: 'check-answer', text: 'there are three ways out of a check: move the king, take the checking piece, or block. ' + better.san + ' moves the king, and blocking with ' + mine.san + ' puts a piece on a square where it gets attacked' });
   if (!fix.length && b0 && (/\+/.test(b0.san) || b0.captured) && B.deep.net > A.deep.net) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you start with a forcing move, and the line runs ' + C.annotateLine(fen, B.deep.moves.slice(0, 5), 5) });
   if (A && B && A.F[me].kingDanger - B.F[me].kingDanger >= 12) fix.push({ kind: 'king', text: 'your king ends up much more exposed after ' + mine.san + ' than after ' + better.san });
+  // no material in it: the difference is in the position the two lines leave
+  if (!out.length && !fix.length && A.deep.net === B.deep.net) {
+    const fa = A.Fd[me], fb = B.Fd[me], oa = A.Fd[op], ob = B.Fd[op], bits = [];
+    if (fa.kingDanger - fb.kingDanger >= 10) bits.push('your king is more exposed');
+    if (oa.mobility - ob.mobility >= 8) bits.push('their pieces get much more room');
+    if (fb.mobility - fa.mobility >= 8) bits.push('your pieces have less room');
+    const weak = f => f.pawns.isolated.length + f.pawns.doubled.length + f.pawns.backward.length;
+    if (weak(fa) - weak(fb) >= 1) bits.push('your pawns end up weaker');
+    if (oa.pawns.passed.length > ob.pawns.passed.length) bits.push('they get a passed pawn');
+    if (bits.length) fix.push({ kind: 'position', text: 'no material changes hands. The difference is the position it leaves: after ' + mine.san + ', ' + bits.join(', ') });
+  }
   return out.concat(fix);
 }
 const SQUARES = 'abcdefgh'.split('').flatMap(f => [1, 2, 3, 4, 5, 6, 7, 8].map(n => f + n));
@@ -5985,7 +5994,7 @@ function judgeIntent(key, cmp, tone) {
   if (!cmp) return '';
   const warm = tone === 'warm';
   const k = cmp.key, b = cmp.better.san, a = cmp.mine.san;
-  const timing = { careful: 'their threat came first', tactic: 'there was a tactic on the board', simple: 'you were ahead and could keep it simple', quiet: 'nothing was urgent' }[cmp.triggers ? cmp.triggers.verdict : 'quiet'];
+  const timing = { careful: 'their threat came first', tactic: 'there was a tactic on the board', simple: 'you were ahead and could keep it simple', quiet: 'the position asked for something else', none: 'the position asked for something else' }[cmp.triggers ? cmp.triggers.verdict : 'none'] || 'the position asked for something else';
   switch (key) {
     case 'safety': return k === 'king' ? 'You were right to think about your king; ' + b + ' just does it better.' : (warm ? 'Worried about your king: I know that feeling, and it is a good instinct. But fear is a signal to look around, not an order to castle. ' : 'Wanting your king safe was a fair idea, and usually ' + a + ' is right. ') + 'Here ' + timing + ': a safe king does not help if a piece falls first.';
     case 'attack': return k === 'king' || k === 'mate' ? 'Attacking was the idea, but your own king was the weak one here.' : 'Going for their king is your style, and it is not wrong in itself. Here, ' + timing + ', and ' + b + ' was the stronger way to use the moment.';
@@ -6064,7 +6073,7 @@ const CUE = {
   fork: { pattern: 'Two of your pieces that one of their knights or their queen could hit from the same square.', line: 'Their knight jumps and checks, two moves deep.' },
   mate: { pattern: 'Every check they have.', line: 'Every check they have, to the end.' },
   loss: { pattern: 'What they can take after your move.', line: 'Their captures after your move, to the end of the exchanges.' },
-  'missed-capture': { pattern: 'Anything of their you can take for free, before anything clever.', line: 'Your captures first: what wins material outright?' },
+  'missed-capture': { pattern: 'Anything of theirs you can take for free, before anything clever.', line: 'Your captures first: what wins material outright?' },
   tempo: { pattern: 'Two pushes that both hit a piece: which one leaves it the worse square?', line: 'Both move orders, two moves deep: where does their piece end up each time?' },
   'check-answer': { pattern: 'A free square next to your king.', line: 'Every answer to the check (king moves, captures, blocks) before you calculate any.' },
   king: { pattern: 'Open lines and missing pawns around your king.', line: 'Their attackers against your defenders around the king.' }
@@ -8746,7 +8755,7 @@ function renderReview() {
         const card = C.lessonCard(cmp, lens, REVIEW.intent);
         h += (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '') + cardHTML(card) +
           '<div class="row" style="margin-top:8px"><button type="button" class="alt" id="rvLineMine">Play out ' + esc(cmp.mine.san) + '</button><button type="button" class="alt" id="rvLineBest">Play out ' + esc(cmp.better.san) + '</button><button type="button" class="alt" id="rvPlay">Play it from here vs ' + esc(c.name) + '</button></div>' +
-          '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(card.close) + '</div></div>' +
+          '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(REVIEW.k % 2 === 0 ? card.close : (lens.think === 'line' ? 'Before the next one: in this position, which captures and checks would you have listed first? A few words is enough.' : 'Before the next one: looking at this position now, what would have caught your eye first? A few words is enough.')) + '</div></div>' +
           '<div class="row"><input id="rvAns" placeholder="Answer ' + esc(c.name) + ' (optional)" style="flex:1"><button type="button" class="alt" id="rvAnsGo">Send</button></div>' +
           '<div class="row" style="margin:10px 0 24px"><button type="button" class="go" id="rvNext">' + (REVIEW.k + 1 < REVIEW.moments.length ? 'Next moment' : 'Finish') + '</button></div>';
       }

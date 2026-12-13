@@ -125,7 +125,7 @@ function renderReview() {
         const card = C.lessonCard(cmp, lens, REVIEW.intent);
         h += (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '') + cardHTML(card) +
           '<div class="row" style="margin-top:8px"><button type="button" class="alt" id="rvLineMine">Play out ' + esc(cmp.mine.san) + '</button><button type="button" class="alt" id="rvLineBest">Play out ' + esc(cmp.better.san) + '</button><button type="button" class="alt" id="rvPlay">Play it from here vs ' + esc(c.name) + '</button></div>' +
-          '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(card.close) + '</div></div>' +
+          '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(REVIEW.k % 2 === 0 ? card.close : (lens.think === 'line' ? 'Before the next one: in this position, which captures and checks would you have listed first? A few words is enough.' : 'Before the next one: looking at this position now, what would have caught your eye first? A few words is enough.')) + '</div></div>' +
           '<div class="row"><input id="rvAns" placeholder="Answer ' + esc(c.name) + ' (optional)" style="flex:1"><button type="button" class="alt" id="rvAnsGo">Send</button></div>' +
           '<div class="row" style="margin:10px 0 24px"><button type="button" class="go" id="rvNext">' + (REVIEW.k + 1 < REVIEW.moments.length ? 'Next moment' : 'Finish') + '</button></div>';
       }
