@@ -5842,6 +5842,8 @@ function compareMoves(fen, mine, better, opts) {
   A.line = C.annotateLine(fen, [mine.uci].concat(mine.pv || []), 5);
   B.line = C.annotateLine(fen, [better.uci].concat(better.pv || []), 5);
   A.text = storyText(A.story); B.text = storyText(B.story);
+  // a material gain that is less than the better move wins: say 'only', so the reader sees why it still cost
+  if (A.story && B.story && A.story.net > 0 && B.story.net > A.story.net) A.text = A.text.replace('you come out ' + matSay(A.story.net) + ' up', 'you come out only ' + matSay(A.story.net) + ' up');
   const mech = mechanism(fen, A, B);
   const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position'].includes(m.kind));
   const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
