@@ -7447,7 +7447,8 @@ function noteSpeed(usage, t0, tFirst, tEnd, pieces, cv) {
   };
   COACH.speed = sp;
   const all = LS.get('coachSpeed', {}) || {}; const o = all[sp.model] || { n: 0, tps: 0 };
-  if (sp.tps) { o.tps = (o.tps * Math.min(o.n, 9) + sp.tps) / (Math.min(o.n, 9) + 1); o.n++; all[sp.model] = o; LS.set('coachSpeed', all); }
+  // a reply written while the tab was in the background runs slower than it would in front: don't judge the device by it
+  if (sp.tps && !document.hidden && !COACH.hiddenDuring) { o.tps = (o.tps * Math.min(o.n, 9) + sp.tps) / (Math.min(o.n, 9) + 1); o.n++; all[sp.model] = o; LS.set('coachSpeed', all); }
   updCoachStatus();
 }
 function speedNote() {
@@ -7511,7 +7512,8 @@ async function coachSay0(tc, text, opening) {
       const req = { messages, stream: true, temperature: 0.7, max_tokens: B.card ? Math.min(lim.out, 220) : lim.out };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
       if (!cpu) req.stream_options = { include_usage: true };
-      const t0 = performance.now(); let tFirst = 0, raw = '', usage = null;
+      const t0 = performance.now(); let tFirst = 0, raw = '', usage = null; COACH.hiddenDuring = document.hidden;
+      const onVis = () => { if (document.hidden) COACH.hiddenDuring = true; }; document.addEventListener('visibilitychange', onVis);
       const chunks = cpu ? await COACH.engine.cpu.createChatCompletion(req) : await COACH.engine.chat.completions.create(req);
       for await (const ch of chunks) {
         const c0 = ch.choices && ch.choices[0], t = (c0 && c0.delta && c0.delta.content) || '';
@@ -7520,6 +7522,7 @@ async function coachSay0(tc, text, opening) {
         if (ch.usage) usage = ch.usage;
       }
       // the exact text the model wrote goes back into the transcript, so next turn it can carry on from its memory
+      document.removeEventListener('visibilitychange', onVis);
       cv.msgs.push(userMsg, { role: 'assistant', content: raw });
       noteSpeed(usage, t0, tFirst, performance.now(), got, cv);
       if (COACH.model && !COACH.model.cpu && LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); // it works here after all
