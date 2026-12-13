@@ -451,6 +451,8 @@ function analystBrief(text) {
   if (hw.length) { fp('Homework you set: ' + hw.map(h => h.text).join('; ') + '.'); if (s.chat.length && Date.now() - (s.lastSession || 0) > 3 * 3600e3) d('New session: you may ask, without pressure, whether the homework helped. If it was not done, that is fine: ask what would suit them better.'); }
   // feelings
   if (/tilt|frustrat|angry|annoy|sad|depress|hate|give up|quit|stress|nervous|anxious|scared|burn/.test(t)) { s.moodAt = Date.now(); out.intent = 'feelings'; d('They are telling you how they feel. Respond to that first, as a person, in your own manner, before any chess advice.'); }
+  // owning up to a miss: the coach must not praise the plan that caused it
+  if (/\b(?:didn'?t|did not|never) (?:see|notice|think|check|look)|\bi (?:missed|overlooked|forgot|blundered)\b/.test(t)) d('They say they missed something. Do not agree with or praise the plan that led to it. Say plainly what the miss cost, then give one habit that catches it next time: before every move, look at what is undefended and at the opponent\'s checks and captures.');
   const ans = answerCheck(text, s); if (ans) { out.intent = 'review'; out.ans = ans; d(ans.dir); }
   // topic retrieval
   if (/\bopening|repertoire|\be4\b|\bd4\b|sicilian|london|gambit/.test(t)) {
