@@ -98,11 +98,12 @@ function coachBadge() { const a = document.querySelector('nav.tabs a[data-v="coa
 function replyPlan(intent, P) {
   const hot = P && (P.tilt >= 0.5 || P.streak <= -3);
   if (intent === 'feelings' || hot) return ['Acknowledge how they feel in one sentence, in your own manner.', 'Give one small, fixable thing for the next game.', 'Ask one question about how they are.'];
-  if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the brief.', 'Give the principle to remember, in one sentence.'];
-  if (intent === 'plan') return ['Name the one focus area from the brief.', 'Give one concrete exercise for it.', 'End with a line starting HOMEWORK: describing that exercise.'];
+  if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the brief, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
+  if (intent === 'plan') return ['Name the one focus area from the brief, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
   if (intent === 'openings') return ['Say what the opening numbers in the brief show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
+  if (intent === 'thought') return ['Bring the topic up yourself, unprompted, as if it has been on your mind.', 'Follow the directions; have an opinion.', 'End with one question to them.'];
   if (intent === 'checkin') return ['Open the conversation yourself: say what you noticed (from the brief).', 'Follow the directions.', 'Ask one question.'];
-  return ['Answer what they asked, using only the brief.', 'Add one push in your own style.', 'Ask one question if it helps.'];
+  return ['Answer what they asked, using only the brief, with the reason behind it.', 'Add one push in your own style.', 'Check they followed, and ask if they have any other questions about chess.'];
 }
 
 /* ---- device check and model choice ---- */
@@ -158,6 +159,55 @@ async function wakeCoach(modelId) {
   return wakeCpu('No graphics model fitted on this device.');
 }
 
+
+/* ---- a mind of their own ----
+   Once a day, when you open the Coach tab with nothing else waiting, your coach brings something up unprompted.
+   What it picks depends on who it is: studious coaches care about openings and homework, playful ones set you a
+   position or ask about you, emotional ones ask how the chess feels, calm ones keep you steady, attacking ones
+   want to talk about sharp play. Topics come from your analysis, never invented. */
+function coachAgenda(R, s, tc) {
+  const c = tc.c, P = tc.L.personality, ax = P.ax; // [attacking, emotional, intuitive, studious]
+  const T = [];
+  const add = (w, kind, reason, dirs, extra) => { if (w > 0) T.push(Object.assign({ w, kind, reasons: [reason], directions: dirs }, extra || {})); };
+  // opinion on openings: your most played vs the openings Chess.com suggests for this row
+  const ops = Object.values(R.A.openings || {}).filter(o => o.n >= 4).sort((a, b) => b.n - a.n);
+  if (ops.length) { const o = ops[0]; add(1 + Math.max(0, ax[3]) * 2, 'openings', 'you have an opinion about their openings', ['Share your opinion of their most played opening, ' + (o.color === 'w' ? 'White: ' : 'Black: ') + o.name + ' (' + o.n + ' games, scored ' + Math.round(100 * o.score / o.n) + '%), compared with the openings Chess.com suggests for your row: ' + P.openings.join(' and ') + '. Have a view; it is fine to disagree with them.']); }
+  // the thing it keeps noticing: a gap in skills its style relies on
+  const gaps = typeof layerGaps === 'function' ? layerGaps(C.layerFor(P.id), R) : [];
+  if (gaps.length) add(1.5 + Math.max(0, -ax[1]), 'noticing', 'something you keep noticing in their games', ['Bring up, unprompted, the thing you keep noticing: ' + gaps[0].label + ' (they score ' + fmtSkill(gaps[0], gaps[0].you) + ' vs peers ' + fmtSkill(gaps[0], gaps[0].peer) + '). Say why it matters for how you play.']);
+  // praise, in character
+  const st = R.SW.strengths[0];
+  if (st) add(0.8 + Math.max(0, -ax[3]) + Math.max(0, ax[1]) * 0.5, 'praise', 'something they do well', ['Tell them, in your own style, about their clearest strength: ' + st.label + ' (' + fmtSkill(st, st.you) + ' vs peers ' + fmtSkill(st, st.peer) + '). Then raise the bar.']);
+  // homework nudge
+  const hw = s.notebook.homework.filter(h => !h.done && Date.now() - h.at > 3 * 86400e3);
+  if (hw.length) add(2 + Math.max(0, ax[3]) * 2, 'homework', 'homework that has been sitting for days', ['Mention the homework from ' + Math.round((Date.now() - hw[0].at) / 86400e3) + ' days ago ("' + hw[0].text + '") lightly and with no pressure: ask whether it helped, or whether they would like something different. It is their choice; never scold.']);
+  // curiosity about the person
+  if (!s.notebook.goals.length) add(1.5 + Math.max(0, -ax[3]), 'curious', 'you do not know their goals yet', ['Ask them, out of genuine curiosity, what they want from chess: a rating, a style, fun, beating a friend.']);
+  else if (!s.notebook.notes.some(n => /time available/.test(n))) add(1, 'curious', 'you do not know how much time they have', ['Ask how much time a week they can give chess, so you can plan with them.']);
+  if (s.player && (s.player.tilt >= 0.4 || s.player.momentum < -0.3)) add(1 + Math.max(0, ax[1]) * 2, 'feelings', 'their results have been sliding', ['Ask how the chess feels right now, before anything technical.']);
+  // a position from one of this row's players, to solve
+  const pk = (typeof PACK !== 'undefined' && PACK ? PACK : []).filter(p => p.kind === 'style' && p.layer === P.id && p.playedSan);
+  if (pk.length) { const p = pk[Math.floor(Math.random() * pk.length)]; add(1 + Math.max(0, -ax[3]) + Math.max(0, ax[2]), 'position', 'a position from ' + p.gm + '\'s games you want them to see', ['A board is shown. Ask what they would play here and why. Do not reveal the answer: ' + p.gm + ' played ' + p.playedSan + ' (several moves were about equal).'], { show: { fen: p.fen, orient: p.fen.split(' ')[1], arrows: [], caption: 'From ' + p.gm + '\'s games: ' + (p.fen.split(' ')[1] === 'w' ? 'White' : 'Black') + ' to move. What would you play?' }, question: { fen: p.fen, played: p.played, playedSan: p.playedSan, gm: p.gm, alts: (p.alts || []).map(a => a.u).concat([p.best]) } }); }
+  if (!T.length) return null;
+  // weighted pick, avoiding the kind used last time
+  const pool = T.filter(t => t.kind !== s.lastThought) .length ? T.filter(t => t.kind !== s.lastThought) : T;
+  let r = Math.random() * pool.reduce((a, t) => a + t.w, 0);
+  for (const t of pool) { r -= t.w; if (r <= 0) return t; }
+  return pool[0];
+}
+// a reply to an open question (a position the coach set): did they find the move?
+function answerCheck(text, s) {
+  const q = s.openQuestion; if (!q || !text) return null;
+  const ch = C.load(q.fen); if (!ch) return null;
+  const legal = ch.moves({ verbose: true });
+  const tok = (text.match(/\b(O-O-O|O-O|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](=[QRBN])?)[+#]?/g) || []);
+  const m = legal.find(mv => tok.some(t => t.replace(/[+#]/g, '') === mv.san.replace(/[+#]/g, '')));
+  if (!m) return null;
+  const u = m.from + m.to + (m.promotion || '');
+  s.openQuestion = null;
+  return u === q.played ? 'They answered ' + m.san + ', exactly what ' + q.gm + ' played. Tell them, and ask why they chose it.' : q.alts.includes(u) ? 'They answered ' + m.san + '. ' + q.gm + ' played ' + q.playedSan + ', but ' + m.san + ' was about as good. Say so, and compare the two ideas.' : 'They answered ' + m.san + '. ' + q.gm + ' played ' + q.playedSan + ', and ' + m.san + ' was weaker by the engine. Show them the difference in ideas, kindly but honestly.';
+}
+
 /* ---- the Analyst ---- */
 const pctS = v => v == null ? '–' : Math.round(v * 100) + '%';
 function analystBrief(text) {
@@ -194,9 +244,10 @@ function analystBrief(text) {
   if (nb.struggles.length) f('What they said they struggle with: ' + nb.struggles.slice(-3).join('; ') + '.');
   if (nb.notes.length) f('Other notes from earlier sessions: ' + nb.notes.slice(-4).join('; ') + '.');
   const hw = nb.homework.filter(h => !h.done);
-  if (hw.length) { f('Homework you set: ' + hw.map(h => h.text).join('; ') + '.'); if (s.chat.length && Date.now() - (s.lastSession || 0) > 3 * 3600e3) d('New session: ask how the homework went before anything else.'); }
+  if (hw.length) { f('Homework you set: ' + hw.map(h => h.text).join('; ') + '.'); if (s.chat.length && Date.now() - (s.lastSession || 0) > 3 * 3600e3) d('New session: you may ask, without pressure, whether the homework helped. If it was not done, that is fine: ask what would suit them better.'); }
   // feelings
   if (/tilt|frustrat|angry|annoy|sad|depress|hate|give up|quit|stress|nervous|anxious|scared|burn/.test(t)) { s.moodAt = Date.now(); out.intent = 'feelings'; d('They are telling you how they feel. Respond to that first, as a person, in your own manner, before any chess advice.'); }
+  const ans = answerCheck(text, s); if (ans) { out.intent = 'review'; d(ans); }
   // topic retrieval
   if (/open|repertoire|e4|d4|sicilian|london|gambit/.test(t)) {
     out.intent = out.intent === 'feelings' ? out.intent : 'openings';
@@ -212,7 +263,7 @@ function analystBrief(text) {
     const g = /lost|loss/.test(t) ? (recent.find(r => r.meta.result === 'loss') || recent[0]) : recent[0];
     const mine = g.recs.filter(r => r.side === g.meta.userColor && !r.forced);
     const worst = mine.slice().sort((a, b) => b.loss - a.loss)[0];
-    f('Game to discuss: ' + g.meta.result + ' vs ' + g.meta.oppName + ' (' + (g.meta.oppRating || '?') + '), ' + dateStr(g.meta.endTime) + '.' + (worst && worst.loss >= 8 ? ' Their biggest mistake: move ' + worst.fullmove + ' ' + worst.san + ' (' + worst.cls + ', winning chances ' + Math.round(worst.wpBefore) + '% → ' + Math.round(worst.wpAfter) + '%); the engine preferred ' + C.sanOf(worst.fen, worst.best) + '.' + (worst.allowed && worst.allowed.length ? ' It allowed: ' + worst.allowed.join(', ') + '.' : '') : ' No big mistakes in it.'));
+    f('Game to discuss: ' + g.meta.result + ' vs ' + g.meta.oppName + ' (' + (g.meta.oppRating || '?') + '), ' + dateStr(g.meta.endTime) + '.' + (worst && worst.loss >= 8 ? ' Their biggest mistake: move ' + worst.fullmove + ' ' + worst.san + ' (' + worst.cls + ', winning chances ' + Math.round(worst.wpBefore) + '% → ' + Math.round(worst.wpAfter) + '%); the engine preferred ' + C.sanOf(worst.fen, worst.best) + '.' + (worst.allowed && worst.allowed.length ? ' It allowed: ' + worst.allowed.join(', ') + '.' : '') + (worst.best ? ' The better line, annotated: ' + C.annotateLine(worst.fen, (g.evals && g.evals[worst.i] && g.evals[worst.i].pv) || [worst.best], 5) + '.' : '') : ' No big mistakes in it.'));
     if (worst && worst.loss >= 8) { out.show = { fen: worst.fen, orient: g.meta.userColor, arrows: [{ u: worst.uci, c: '#c8372d' }, { u: worst.best, c: '#3a8a3a' }], caption: 'Move ' + worst.fullmove + ': you played ' + worst.san + ' (red); the engine preferred ' + C.sanOf(worst.fen, worst.best) + ' (green).' }; d('A board with this position is shown under your reply. Ask what they were thinking before you explain.'); }
   }
   if (/what should i|work on|improve|plan|train|study|next/.test(t)) { out.intent = out.intent === 'feelings' ? out.intent : 'plan'; const g = typeof layerGaps === 'function' && R.layer ? layerGaps(C.layerFor(R.layer.id), R) : []; if (g.length) f('Skills their row relies on where they trail peers: ' + g.map(x => x.label).join(', ') + '.'); d('Give one concrete next step and, if it fits, set it as homework (end with a line HOMEWORK: ...).'); }
@@ -231,7 +282,7 @@ function coachSystem(c, P) {
   return ['You are ' + c.name + ', ' + c.title + ', a chess coach character inside the Chess Lens app. You are an original character, a blend of two players\' chess: ' + c.born + ' You are not either player and never claim to speak for real people.',
     'Temperament: ' + c.temper, 'Voice: ' + c.voice, 'How you teach: ' + c.method, 'You keep pushing the player to: ' + c.pushes.join('; ') + '.', 'After a loss you: ' + c.afterLoss, 'You dislike: ' + c.hates,
     'How you judge moves: ' + (c.grading ? c.grading.note : ''),
-    'Rules: Everything about the player\'s games, numbers and positions must come from the BRIEF. If the brief does not have it, say so and suggest what to check; never invent moves, evaluations or statistics. Be honest, not flattering: name weaknesses plainly, in your own style. Ask at most one question back. Reply in at most 5 short sentences, as speech: no lists, no headings, unless the player asks for more. If you set homework, put it on its own last line starting with HOMEWORK:.'].join('\n');
+    'Rules: Everything about the player\'s games, numbers and positions must come from the BRIEF. If the brief does not have it, say so and suggest what to check; never invent moves, evaluations or statistics. Be honest, not flattering: name weaknesses plainly, in your own style. You guide; you do not command: if they skipped homework, never scold, ask what got in the way or offer something that suits them better, it is their choice. Engage: when you give a line of moves, say what each important move is for. Check they followed you and invite their questions. Ask at most one question back. Reply in at most 5 short sentences, as speech: no lists, no headings, unless the player asks for more. If you set homework, put it on its own last line starting with HOMEWORK:.'].join('\n');
 }
 // The brief is written about the player ("their"); the built-in coach speaks to them ("your").
 function toYou(x) {
@@ -241,8 +292,17 @@ function toYou(x) {
 }
 const lcFirst = x => x ? x.charAt(0).toLowerCase() + x.slice(1) : x;
 function builtinReply(c, B, text) {
+  const r0 = builtinReply0(c, B, text);
+  return /\?\s*$/.test(r0) || /HOMEWORK:/.test(r0) ? r0 : r0 + ' Does that make sense? Ask me anything about it.';
+}
+function builtinReply0(c, B, text) {
   const name = c.name, facts = B.facts, push = c.pushes[(coachState().chat.length / 2 | 0) % c.pushes.length];
   const pick = re => toYou(facts.find(x => re.test(x)));
+  if (B.intent === 'thought') {
+    const dd = B.directions[0] || '';
+    if (/A board is shown/.test(dd)) return 'I\'ve been looking at a position and I want your opinion. What would you play here, and why? Write the move in the box.';
+    return toYou(dd.replace(/^(Share your opinion of their|Bring up, unprompted, the thing you keep noticing:|Tell them, in your own style, about their clearest strength:|Ask about this homework from|Ask them, out of genuine curiosity,|Ask how)/, m => ({ 'Share your opinion of their': 'Something on my mind: your', 'Bring up, unprompted, the thing you keep noticing:': 'Something I keep noticing:', 'Tell them, in your own style, about their clearest strength:': 'Credit where it\'s due:', 'Ask about this homework from': 'About that homework from', 'Ask them, out of genuine curiosity,': 'I\'m curious:', 'Ask how': 'Tell me how' })[m] || m));
+  }
   if (B.intent === 'checkin') {
     const st = coachState(), P = st.player || {}, pd = st.pending || {}, gm = pd.games || { n: 0, w: 0, l: 0 };
     const bits = [(pd.away > 4 * 86400e3 ? 'Good to see you back. ' : '') + 'Since we last talked you played ' + gm.n + ' games: ' + gm.w + ' won, ' + gm.l + ' lost.'];
@@ -272,7 +332,7 @@ async function coachSay(text, opening) {
   if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
   const B = analystBrief(opening ? '' : text);
   if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
-  if (opening) { B.intent = 'checkin'; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan('checkin', coachState().player); }
+  if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.thought ? 'thought' : 'checkin'; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(opening.thought ? 'thought' : 'checkin', coachState().player); }
   const brief = briefText(B);
   const s2 = coachState(); s2.lastSession = Date.now();
   const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null };
@@ -324,6 +384,7 @@ function readHTML(s, c) {
 }
 function renderCoach() {
   if (typeof PLAY !== 'undefined' && PLAY.on && PLAY.game) return renderPlay();
+  if (!PACK) { loadPack().then(() => { if (location.hash === '#coach') renderCoach(); }); }
   const body = $('#coachBody'); if (!body) return;
   const tc = theCoach(), s = coachState();
   if (!tc) { body.innerHTML = '<div class="wrap empty">Your coach is assigned with your style layer. Analyse your games first (or take the personality test on the Style tab).</div>'; return; }
@@ -345,6 +406,10 @@ function renderCoach() {
     '<button type="button" class="alt" id="coachForget">Clear the notebook and chat</button></details>' +
     '<p class="note" style="padding-bottom:24px">The AI only does the talking. Every fact about your games comes from Stockfish and your analysis, which the Analyst briefs it with. Small models still make mistakes in wording: if something sounds off, check it on the board. Models: Qwen3 and Qwen2.5 (Apache 2.0) and Llama 3.2 (Built with Llama), run by WebLLM, or by wllama on the processor.</p></div>';
   renderCoachLog();
+  if (!s.pending && !COACH.busy && COACH.status !== 'loading' && Date.now() - (s.lastThoughtAt || 0) > 20 * 3600e3) {
+    const R0 = ensureReport(); const t = R0 ? coachAgenda(R0, s, tc) : null;
+    if (t) { s.pending = { at: Date.now(), reasons: [t.reasons[0]], directions: t.directions, thought: t.kind, show: t.show || null, question: t.question || null }; s.lastThoughtAt = Date.now(); s.lastThought = t.kind; saveCoach(s); }
+  }
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
   coachBadge(); wirePlaySetup();
   const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);

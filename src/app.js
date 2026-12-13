@@ -966,7 +966,16 @@ async function openLesson(lesson, idx) {
     }
   };
   $('#lpShow').onclick = async () => { await linesP; showCorrect(bestLine().pv[0], 'shown'); };
-  $('#lpNext').onclick = () => { if (idx + 1 < lesson.items.length) openLesson(lesson, idx + 1); else closeOv(); };
+  $('#lpNext').onclick = () => {
+    if (idx + 1 < lesson.items.length) return openLesson(lesson, idx + 1);
+    // end of the lesson: a good coach always asks if there are questions
+    const L0 = currentLayer(), cc = L0 && C.COACHES ? C.COACHES[L0.id] : null;
+    if (!cc) return closeOv();
+    $('#lpVerdict').innerHTML = '<div class="verdict ok"><h3>That\'s the lesson.</h3><p>' + esc(cc.name) + ': Did that make sense? Any questions about it, or about chess in general?</p><div class="row"><button type="button" class="go" id="lpAsk">Ask ' + esc(cc.name) + '</button><button type="button" class="alt" id="lpClose">No questions, close</button></div></div>';
+    $('#lpAsk').onclick = () => { closeOv(); location.hash = '#coach'; setTimeout(() => { const t = $('#coachIn'); if (t) { t.value = 'About the "' + lesson.title + '" lesson: '; t.focus(); } }, 400); };
+    $('#lpClose').onclick = closeOv;
+    ['#lpNext', '#lpHint', '#lpShow'].forEach(q => { const e = $(q); if (e) e.style.display = 'none'; });
+  };
 }
 async function stepLine(board, fen, pv, orient) {
   const c = C.load(fen); const token = {}; OVSTATE && (OVSTATE.anim = token);

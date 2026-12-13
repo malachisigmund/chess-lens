@@ -56,6 +56,47 @@ function coachLine(kind, extra) {
   };
   return lines[kind];
 }
+// In-game personality: the coach reacts to what you do and talks about its own plans, in character.
+// Which moves it reacts to, and how, comes from its row's poles (attacking/positional, emotional/calm, studious/playful).
+function moveKind(fenBefore, u, ply) {
+  const ch = C.load(fenBefore); if (!ch) return null;
+  const me = ch.turn(), mv = C.tryMove(ch, u); if (!mv) return null;
+  const mat = c2 => { let t = 0; const V = { p: 1, n: 3, b: 3, r: 5, q: 9 }; c2.board().flat().forEach(x => { if (x) t += (x.color === me ? 1 : -1) * (V[x.type] || 0); }); return t; };
+  const c0 = C.load(fenBefore), before = mat(c0);
+  if (mv.san.startsWith('O-O-O')) return 'longCastle';
+  if (mv.san.startsWith('O-O')) return 'castle';
+  if (mv.piece === 'q' && ply < 14) return 'earlyQueen';
+  if (/#/.test(mv.san)) return 'mate';
+  if (/\+/.test(mv.san)) return 'check';
+  const after = mat(ch); if (after < before - 1.5) return 'sacrifice';
+  if (mv.captured) return 'capture';
+  const back = me === 'w' ? mv.to[1] < mv.from[1] : mv.to[1] > mv.from[1];
+  return back ? 'retreat' : 'quiet';
+}
+function reactTo(kind, loss) {
+  const tc = theCoach(); if (!tc || !kind) return '';
+  const c = tc.c, [att, emo, , stud] = tc.L.personality.ax, n = c.name + ': ';
+  const hot = emo > 0, attacker = att > 0, playful = stud < 0;
+  const say = {
+    sacrifice: loss < 6 ? (attacker ? (hot ? 'YES. Now make it count!' : 'Good. Now finish what you started.') : 'Bold. I hope you\'ve counted that.') : (attacker ? 'Brave, but it doesn\'t quite hold.' : 'Material gone, and not much to show for it.'),
+    longCastle: attacker ? 'Opposite sides? Now it\'s a race.' : 'Queenside. Brave choice.',
+    earlyQueen: stud > 0 ? 'The queen, this early? Develop your pieces first.' : playful ? 'Queen out early. Cheeky. Let\'s see.' : '',
+    check: attacker && loss < 6 ? (hot ? 'Check! Keep the pressure on!' : 'Check. Good, keep asking questions.') : '',
+    retreat: !attacker && loss < 3 ? 'Patient. I like that.' : attacker && loss < 3 ? 'A step back. Fine, if it\'s to jump further.' : '',
+    quiet: !attacker && loss < 2 ? (playful ? 'Quiet and sneaky. Nice.' : 'Solid. That\'s the move.') : '',
+    capture: '', castle: '', mate: hot ? 'Checkmate! Beautiful!' : 'Checkmate. Well done.'
+  }[kind];
+  return say ? n + say : '';
+}
+function ownPlanLine(fen, u) {
+  const tc = theCoach(); if (!tc) return '';
+  const F0 = C.features(fen), it = F0 && C.intents(fen, u, F0); if (!it) return '';
+  const z = C.zIntent(it.x), top = Object.entries(z).sort((a, b) => b[1] - a[1])[0];
+  if (!top || top[1] < 1.2) return '';
+  const hot = tc.L.personality.ax[1] > 0, n = tc.c.name + ': ';
+  const lines = { attack: hot ? 'I\'m coming for your king.' : 'Your king looks a little lonely.', initiative: 'Your move. Can you answer that?', risk: 'Risky? Maybe. Let\'s find out.', prophylaxis: 'I know what you wanted to do. Not today.', structure: 'Look at those pawns. That will matter later.', space: 'A little more room for me.', activity: 'My pieces are waking up.', simplify: 'Let\'s trade down. I like this endgame.', safety: 'Safety first.', tension: 'I\'ll keep the tension. Your call.' };
+  return lines[top[0]] ? n + lines[top[0]] : '';
+}
 async function playStart(opts) {
   const ch = C.load(opts.fen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'); if (!ch) return;
   const you = opts.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : opts.color;
@@ -88,7 +129,9 @@ async function playTurn() {
     G.evals[i] = evalRecord(lines);
     const u = coachMove(G.fen, lines, G.elo);
     G.coachLines = lines;
+    const fenB = G.fen;
     applyMove(u);
+    if (!G.talk && Math.random() < 0.18) G.talk = ownPlanLine(fenB, u);
   } catch (e) { G.talk = 'The engine stopped (' + e.message + '). Try "New game".'; PLAY.busy = false; renderPlay(); return; }
   PLAY.busy = false;
   await playTurn();
@@ -112,11 +155,13 @@ async function playUserMove(u) {
     PLAY.busy = false;
     if (after && after.length) {
       const wBest = C.lineWP(lines[0]), wYou = 100 - C.lineWP(after[0]), loss = Math.max(0, wBest - wYou);
-      if (u === lines[0].pv[0]) G.talk = Math.random() < 0.35 ? coachLine('good') : '';
+      const react = reactTo(moveKind(before, u, i), loss);
+      if (u === lines[0].pv[0]) G.talk = react && Math.random() < 0.6 ? react : Math.random() < 0.25 ? coachLine('good') : '';
       else if (loss >= 15) {
         const what = wBest >= 60 && wYou < 60 ? 'your advantage' : wYou < 30 ? 'the game' : Math.round(loss) + '% of your winning chances';
         G.pendingBlunder = { i, before, u, loss, what }; G.talk = coachLine('blunder', what); renderPlay(); return;
       } else if (loss >= 6) G.talk = coachLine('mistake');
+      else if (react && Math.random() < 0.5) G.talk = react;
     }
   }
   renderPlay();
@@ -146,7 +191,7 @@ async function playHint() {
     const forcing = D && D.steps ? D.steps.find(x => /forcing/i.test(x.h)) : null;
     G.talk = name + ': ' + (ex && ex.tags && ex.tags.length ? 'There is a ' + ex.tags[0].toLowerCase() + ' here. Find it.' : /[x+#]/.test(san) && forcing ? forcing.h + '. ' + forcing.p : 'No tactics needed. Which of your pieces is doing least, and what does your opponent want to do next?');
   } else if (G.hintStep === 2) { G.talk = name + ': The piece to move is the one I\'ve marked.'; }
-  else { G.talk = name + ': ' + C.sanOf(G.fen, u) + '. ' + (ex ? ex.text : ''); }
+  else { G.talk = name + ': ' + C.sanOf(G.fen, u) + '. ' + (ex ? ex.text : '') + ' The idea: ' + C.annotateLine(G.fen, best.pv, 4) + '.'; }
   renderPlay();
 }
 function playResign() { const G = PLAY.game; if (G && !G.over) playEnd('loss', 'You resigned.'); }
@@ -199,8 +244,8 @@ function renderPlay() {
     const Rv = G.review;
     html += '<div class="card" style="max-width:560px;margin:10px auto"><h3>Debrief</h3>' + (!Rv ? '<p class="note">Reviewing the game…</p>' : Rv.error ? '<p class="note">The review stopped: ' + esc(Rv.error) + '</p>' :
       '<p>Your accuracy ' + (Rv.yourAcc != null ? Rv.yourAcc.toFixed(1) : '–') + ' · ' + esc(c.name) + ' (playing at ' + G.elo + ') ' + (Rv.coachAcc != null ? Rv.coachAcc.toFixed(1) : '–') + (G.takebacks ? ' · ' + G.takebacks + ' takebacks' : '') + (G.hints ? ' · ' + G.hints + ' hints' : '') + '</p>' +
-      (Rv.moments.length ? '<p class="note">Your key moments: the position before each move, your move in red, the best move in green.</p>' + Rv.moments.map((m, k) => '<div style="margin:10px 0"><div class="board pm" data-k="' + k + '" style="max-width:300px"></div><p class="note">Move ' + m.fullmove + ': you played ' + esc(m.san) + ' (' + esc(m.cls) + ', −' + Math.round(m.loss) + '%); best was ' + esc(C.sanOf(m.fen, m.best)) + '.</p></div>').join('') : '<p>No real mistakes. Raise the level next time.</p>') +
-      '<div class="row"><button type="button" class="go" id="plTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="plAgain">Play again</button></div>') + '</div>';
+      (Rv.moments.length ? '<p class="note">Your key moments: the position before each move, your move in red, the best move in green.</p>' + Rv.moments.map((m, k) => '<div style="margin:10px 0"><div class="board pm" data-k="' + k + '" style="max-width:300px"></div><p class="note">Move ' + m.fullmove + ': you played ' + esc(m.san) + ' (' + esc(m.cls) + ', −' + Math.round(m.loss) + '%). Better was ' + esc(C.annotateLine(m.fen, (G.evals[m.i] && G.evals[m.i].pv) || [m.best], 4)) + '.</p></div>').join('') : '<p>No real mistakes. Raise the level next time.</p>') +
+      '<p class="note">Any questions about this game? ' + esc(c.name) + ' will go through it with you.</p><div class="row"><button type="button" class="go" id="plTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="plAgain">Play again</button></div>') + '</div>';
   }
   html += '</div>';
   body.innerHTML = html;

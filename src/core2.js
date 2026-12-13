@@ -552,6 +552,41 @@ function materialAfter(fen, pv, n) {
   return C.balance(c, me) - b0;
 }
 /* what the moved piece newly attacks (for quiet moves) */
+// An engaging line: every move with a few words on what it is for, so a variation reads like a coach talking
+// ("19...Bh3, targeting the rook on f1; 20.Qxa7!?, sacrificing the exchange; 20...Bxf1, taking the exchange")
+// rather than a bare list of moves. Built from the board only: captures and recaptures, sacrifices, checks,
+// new threats, and what the move does (intents).
+const INTENT_WORDS = { attack: 'bringing a piece toward the king', initiative: 'seizing the initiative', risk: 'sharpening the game', prophylaxis: 'a quiet move that stops the opponent\'s idea', structure: 'fixing the pawn structure', space: 'gaining space', activity: 'activating a piece', simplify: 'trading down', safety: 'making the king safe', tension: 'keeping the tension' };
+function annotateLine(fen, pv, max) {
+  const ch = load(fen); if (!ch || !pv || !pv.length) return '';
+  let n = +fen.split(' ')[5] || 1; const parts = [];
+  let prevTo = null, prevCaptured = false;
+  for (const u of pv.slice(0, max || 6)) {
+    const before = ch.fen(), me = ch.turn();
+    const m = tryMove(ch, u); if (!m) break;
+    const num = me === 'w' ? n + '.' : n + '...';
+    let note = '';
+    const net = materialAfter(before, pv.slice(pv.indexOf(u), pv.indexOf(u) + 3), 3);
+    if (/#/.test(m.san)) note = 'checkmate';
+    else if (m.captured && prevCaptured && m.to === prevTo) note = 'recapturing';
+    else if (net <= -2 && !/O-O/.test(m.san)) note = m.captured ? 'giving the ' + NAME[m.piece] + ' for ' + (m.captured === 'p' ? 'a pawn' : 'the ' + NAME[m.captured]) : 'offering the ' + NAME[m.piece];
+    else if (m.captured) note = (VAL[m.captured] >= 5 ? 'snapping up the ' : 'taking the ') + NAME[m.captured];
+    if (!note || /recapturing|taking/.test(note)) {
+      const t = newThreats(before, u);
+      if (t && t.mates && t.mates.length) note = (note ? note + ', and ' : '') + 'threatening mate';
+      else if (t && t.targets && t.targets.length) note = (note ? note + ', and ' : '') + 'targeting ' + t.targets[0].replace(/ \(undefended\)/, '');
+      else if (/\+/.test(m.san) && !note) note = 'with check';
+    }
+    if (!note && typeof C.intents === 'function') {
+      const it = C.intents(before, u); if (it) { const z = C.zIntent ? C.zIntent(it.x) : it.x; const top = Object.entries(z).sort((a, b) => b[1] - a[1])[0]; if (top && top[1] > 0.8 && INTENT_WORDS[top[0]]) note = INTENT_WORDS[top[0]]; }
+    }
+    const mark = net <= -2 && /^giving the|^offering/.test(note) ? '!?' : '';
+    parts.push(num + m.san + mark + (note ? ' (' + note + ')' : ''));
+    prevTo = m.to; prevCaptured = !!m.captured;
+    if (me === 'b') n++;
+  }
+  return parts.join(' ');
+}
 function newThreats(fen, uci) {
   const c0 = load(fen), c1 = load(fen); const m = tryMove(c1, uci); if (!m) return [];
   const me = c0.turn(), op = other(me);
@@ -595,7 +630,7 @@ function explainBest(fen, bestLine, prevMove) {
     if (!bits.length) bits.push('It keeps the evaluation at ' + fmtEval(bestLine.cp, bestLine.mate) + ' while every alternative lets the edge slip.');
   }
   const shown = (gain >= 1 || bestLine.mate > 0) ? tags : tags.filter(t => t.tag !== 'Quiet Move' && t.tag !== 'Material Win');
-  return { tags: shown, text: bits.join(' '), line: lineText(fen, pv, 8) };
+  return { tags: shown, text: bits.join(' '), line: annotateLine(fen, pv, 6) || lineText(fen, pv, 8), rawLine: lineText(fen, pv, 8) };
 }
 /* explain an attempted move. after = engine result in the position AFTER attempt (opponent POV) */
 function explainAttempt(fen, attempt, after, bestLine, prevMove) {
@@ -629,5 +664,5 @@ function explainAttempt(fen, attempt, after, bestLine, prevMove) {
   return res;
 }
 
-Object.assign(C, { AXIS_SPEC, isMessy, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
+Object.assign(C, { AXIS_SPEC, isMessy, annotateLine, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
 })(typeof window !== 'undefined' ? window : globalThis);
