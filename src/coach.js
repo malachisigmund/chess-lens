@@ -20,6 +20,23 @@ const COACH_MODELS = [
   { id: 'Qwen3-8B', label: 'Extra large (Qwen3 8B), about 4.6 GB, for desktops with a strong graphics card', gb: 5.7, qwen: true }
 ];
 const COACH = { engine: null, model: null, status: 'asleep', busy: false, msg: '' };
+// WebLLM only says "Object has already been disposed" after the graphics device is lost; record the browser's
+// own reason, for the crash details.
+try {
+  if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice && !GPUAdapter.prototype.__clLost) {
+    const rd = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (...a) {
+      const dev = await rd.apply(this, a);
+      try { dev.lost.then(info => { COACH.lost = { at: Date.now(), reason: info && info.reason, message: info && info.message }; }); } catch (e) { }
+      return dev;
+    };
+    GPUAdapter.prototype.__clLost = true;
+  }
+} catch (e) { }
+function coachDiag(ev) { const d = LS.get('coachDiag', []) || []; d.push(ev); LS.set('coachDiag', d.slice(-5)); }
+function diagText() {
+  return (LS.get('coachDiag', []) || []).map(d => [d.at, d.model, d.phase, 'prompt about ' + d.tokens + ' tokens', d.retry ? 'retry with lighter settings' : 'first try', d.lost ? 'device lost: ' + (d.lost.reason || '?') + (d.lost.message ? ' "' + d.lost.message + '"' : '') : 'no device-lost report', 'error: ' + d.err, d.gpu, d.ua].filter(Boolean).join(' | ')).join('\n\n');
+}
 function coachState() {
   const s = LS.get('coach', null) || {};
   return Object.assign({ notebook: { goals: [], struggles: [], notes: [], homework: [] }, chat: [], sessions: 0, model: null, lastSession: 0, player: null, history: [], seenIds: [], pending: null, works: {}, moodAt: 0 }, s);
@@ -116,9 +133,12 @@ async function coachDevice() {
   const mem = navigator.deviceMemory || (mobile ? 4 : 8);
   const f16 = ad.features && ad.features.has('shader-f16');
   const pick = mobile ? (mem >= 8 ? 'Qwen3-1.7B' : 'Llama-3.2-1B-Instruct') : (mem >= 16 && (ad.limits.maxBufferSize || 0) >= 2 ** 31 ? 'Qwen3-4B' : 'Qwen3-1.7B');
-  return { gpu: true, mobile, mem, f16, pick };
+  return { gpu: true, mobile, mem, f16, pick, maxBuf: ad.limits.maxBufferSize, maxBind: ad.limits.maxStorageBufferBindingSize };
 }
 const mlcId = (m, f16) => m.id + '-' + (f16 ? 'q4f16_1' : 'q4f32_1') + '-MLC';
+// Phones get a 2048-token context (half the default): a smaller memory cache for the graphics chip, and the prompt
+// is trimmed to fit (see coachSay0). WebLLM on iPhone Safari is known to crash mid-reply under memory pressure.
+const chatOptsFor = dev => dev && dev.mobile ? { context_window_size: 2048 } : undefined;
 
 async function wakeCpu(note) {
   COACH.status = 'loading'; COACH.msg = (note ? note + ' ' : '') + 'Loading the processor model…'; renderCoach();
@@ -139,7 +159,7 @@ async function wakeCoach(modelId) {
   const dev = await coachDevice();
   if (!dev.gpu) return wakeCpu('This browser has no WebGPU (common inside apps like Instagram, Messenger or Discord, on iPhones before iOS 26, and in Firefox), so your coach runs on the processor instead: slower replies. For the faster version, open Chess Lens in Chrome, Edge or Safari directly.');
   const order = COACH_MODELS.map(m => m.id); let i = order.indexOf(modelId || dev.pick);
-  COACH.status = 'loading'; renderCoach();
+  COACH.status = 'loading'; COACH.dev = dev; COACH.compact = !!LS.get('coachGpuBad', null); renderCoach();
   let webllm;
   try { webllm = await import(WEBLLM_URL); }
   catch (e) { COACH.status = 'builtin'; COACH.msg = 'Could not load the in-browser AI engine (' + e.message + '). Using the built-in coach.'; renderCoach(); return; }
@@ -147,7 +167,7 @@ async function wakeCoach(modelId) {
     const m = COACH_MODELS[i]; if (m.cpu) break;
     try {
       COACH.msg = 'Downloading ' + m.label + '… (one time only; it is cached on this device)'; updCoachStatus();
-      COACH.engine = await webllm.CreateMLCEngine(mlcId(m, dev.f16), { initProgressCallback: p => { COACH.msg = p.text; updCoachStatus(); } });
+      COACH.engine = await webllm.CreateMLCEngine(mlcId(m, dev.f16), { initProgressCallback: p => { COACH.msg = p.text; updCoachStatus(); } }, chatOptsFor(dev));
       COACH.model = m; COACH.status = 'ready'; COACH.msg = '';
       const s = coachState(); s.model = m.id; saveCoach(s);
       renderCoach(); return;
@@ -168,10 +188,11 @@ async function reviveGpu(name) {
   const old = COACH.engine; COACH.engine = null;
   // unloading a dead engine can hang on the lost device, so don't wait long for it
   try { if (old && old.unload) await Promise.race([old.unload().catch(() => { }), new Promise(r => setTimeout(r, 3000))]); } catch (e) { }
-  COACH.msg = 'Restarting ' + name + '\'s AI model (the browser shut it down while the tab was in the background; no download needed)…'; updCoachStatus();
+  COACH.msg = 'Restarting ' + name + '\'s AI model with lighter settings (it crashed on this device\'s graphics chip; no download needed)…'; updCoachStatus();
   const dev = await coachDevice(); if (!dev.gpu) throw new Error('WebGPU is not available right now');
+  COACH.dev = dev;
   const webllm = await import(WEBLLM_URL);
-  COACH.engine = await webllm.CreateMLCEngine(mlcId(m, dev.f16), { initProgressCallback: p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); } });
+  COACH.engine = await webllm.CreateMLCEngine(mlcId(m, dev.f16), { initProgressCallback: p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); } }, chatOptsFor(dev));
   COACH.msg = ''; updCoachStatus();
 }
 
@@ -269,12 +290,21 @@ async function moveIdea(text, s) {
     return out;
   } catch (e) { return { fen, side, san: mv.san, u, err: String(e.message || e) }; }
 }
+function ideaVerdict(I) { const gap = I.wpBest - I.wpMove; return I.same ? 'the engine\'s top choice' : gap <= 3 ? 'about as good as the engine\'s top choice' : gap <= 10 ? 'playable, a little behind the top choice' : gap <= 20 ? 'a mistake' : 'a serious mistake'; }
+// "Read my message again": the last earlier message of theirs that named a move for a board then on screen.
+function earlierMoveMsg(s) {
+  for (let i = s.chat.length - 2, k = 0; i >= 0 && k < 12; i--, k++) {
+    const m = s.chat[i]; if (m.who !== 'me' || !m.text) continue;
+    const st = { chat: s.chat.slice(0, i + 1), openQuestion: null }, fen = talkPosition(st);
+    if (fen && movesInText(m.text, fen).length) return { text: m.text, st };
+  }
+  return null;
+}
 function ideaFacts(I) {
   if (I.err) return { facts: ['The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). The engine could not check it just now.'], dirs: ['Respond to their idea, ' + I.san + ', and their reasoning. You have no engine verdict on it, so do not claim one: say what you would look at, and suggest they check it on the board.'] };
-  const gap = I.wpBest - I.wpMove;
-  const verdict = I.same ? 'it is the engine\'s top choice' : gap <= 3 ? 'about as good as the engine\'s top choice' : gap <= 10 ? 'playable, a little behind the top choice' : gap <= 20 ? 'a mistake' : 'a serious mistake';
+  const gap = I.wpBest - I.wpMove, verdict = ideaVerdict(I);
   return {
-    facts: ['The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). Stockfish check on this device: after ' + I.san + ' their winning chances are ' + Math.round(I.wpMove) + '%' + (I.same ? '' : '; the engine\'s top choice ' + I.bestSan + ' keeps ' + Math.round(I.wpBest) + '%') + '. Verdict: ' + verdict + '.' + (I.line ? ' Likely continuation after ' + I.san + ', annotated: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' The engine\'s line instead: ' + I.bestLine + '.' : '')],
+    facts: [(I.recalled ? 'They asked you to look again at what they wrote earlier: "' + I.recalled.slice(0, 400) + '". ' : '') + 'The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). Stockfish check on this device: after ' + I.san + ' their winning chances are ' + Math.round(I.wpMove) + '%' + (I.same ? '' : '; the engine\'s top choice ' + I.bestSan + ' keeps ' + Math.round(I.wpBest) + '%') + '. Verdict: ' + verdict + '.' + (I.line ? ' Likely continuation after ' + I.san + ', annotated: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' The engine\'s line instead: ' + I.bestLine + '.' : '')],
     dirs: ['Respond to their idea, ' + I.san + ', first and specifically: give the verdict with its numbers, and say whether the reasoning in their message holds up on the board. If the continuation refutes it, show the refuting move and what it is for. Do not set homework in this reply.']
   };
 }
@@ -285,6 +315,8 @@ function analystBrief(text) {
   const R = ensureReport(), s = coachState(), t = (text || '').toLowerCase();
   const out = { facts: [], directions: [], show: null, intent: 'general' };
   const f = x => out.facts.push(x), d = x => out.directions.push(x);
+  const past = (s.notebook.past || []).slice(-3);
+  if (past.length) f('Your earlier conversations with them, oldest first: ' + past.map(p => p.text).join(' | '));
   if (!R) { f('The player has not analysed any games yet.'); d('Encourage them to analyse their games on the Analyse tab first; you can still talk about goals.'); return out; }
   const M = R.M, A = R.A;
   f('Games analysed: ' + A.n + (A.avgRating ? ', average rating ' + Math.round(A.avgRating) : '') + '. Accuracy ' + (M.you.acc != null ? M.you.acc.toFixed(1) : '–') + ' vs peers ' + (M.peers.acc != null ? M.peers.acc.toFixed(1) : '–') + ' (peers = their opponents in the same games).');
@@ -387,9 +419,10 @@ function builtinReply0(c, B, text) {
   if (B.idea && B.intent !== 'feelings') {
     const I = B.idea, r = Math.round, gap = I.wpBest - I.wpMove;
     const gmSay = B.ans ? (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.gm + ' played ' + B.ans.playedSan + ' here. ') : '';
-    if (I.err) return gmSay + 'I couldn\'t get the engine to check ' + I.san + ' just now (it may be busy with an analysis). Ask me again in a moment, or try it on the board in the Analyse tab.';
+    const pre = I.recalled ? 'Reading your message again: you suggested ' + I.san + '. ' : '';
+    if (I.err) return pre + gmSay + 'I couldn\'t get the engine to check ' + I.san + ' just now (it may be busy with an analysis). Ask me again in a moment, or try it on the board in the Analyse tab.';
     const head = I.same ? I.san + ' is the engine\'s top choice too, keeping your winning chances at ' + r(I.wpBest) + '%.' : gap <= 3 ? I.san + ' holds up: ' + r(I.wpMove) + '% winning chances, level with the engine\'s top choice ' + I.bestSan + ' (' + r(I.wpBest) + '%).' : gap <= 10 ? I.san + ' is playable, a little behind ' + I.bestSan + ': ' + r(I.wpMove) + '% winning chances against ' + r(I.wpBest) + '%.' : I.san + (gap <= 20 ? ' is a mistake here' : ' doesn\'t work here') + ': your winning chances drop to ' + r(I.wpMove) + '%, where ' + I.bestSan + ' keeps ' + r(I.wpBest) + '%.';
-    return gmSay + head + (I.line ? ' What the engine expects: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' Its line with ' + I.bestSan + ': ' + I.bestLine + '.' : '') + ' Look again: what does your opponent want to do after ' + I.san + '?';
+    return pre + gmSay + head + (I.line ? ' What the engine expects: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' Its line with ' + I.bestSan + ': ' + I.bestLine + '.' : '') + ' Look again: what does your opponent want to do after ' + I.san + '?';
   }
   if (B.ans && B.intent !== 'feelings') return (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.kind === 'alt' ? B.ans.gm + ' played ' + B.ans.playedSan + ', but ' + B.ans.san + ' is about as good. ' : B.ans.gm + ' played ' + B.ans.playedSan + '; the engine rates ' + B.ans.san + ' lower. ') + 'Why did you choose ' + B.ans.san + '?';
   if (B.noBoard) return 'I can\'t see that position, so I can\'t check the move for you yet. Tap "Go over my last loss" and I\'ll put the board up, or tell me: which game and move number was it?';
@@ -403,6 +436,39 @@ function builtinReply0(c, B, text) {
   }
   return [pick(/^Strengths/), pick(/^Weaknesses/), pick(/^Why their mistakes/)].filter(Boolean).slice(0, 2).join(' ') + ' ' + push + '. What do you want to work on?';
 }
+// One line per coach reply saying what it was about, so a finished conversation can be summarised without a model.
+function topicOf(B, text, opening) {
+  if (B.idea) return 'your idea ' + B.idea.san + (B.idea.err ? '' : ' (engine: ' + ideaVerdict(B.idea) + (B.idea.same ? '' : ', it preferred ' + B.idea.bestSan) + ')');
+  if (opening) return opening.thought ? opening.reasons[0] : 'a check-in on your recent games';
+  if (B.intent === 'review') { const g = B.facts.find(f => /^Game to discuss/.test(f)); return g ? g.replace(/^Game to discuss: /, 'your game: ').split(/\.\s/)[0] : 'a game review'; }
+  if (B.intent === 'plan') return 'what to work on next' + (B.focus ? ' (' + B.focus.label + ')' : '');
+  if (B.intent === 'openings') return 'your openings';
+  if (B.intent === 'feelings') return 'how your chess felt';
+  if (B.noBoard) return 'a move, with no board on screen';
+  return text ? '"' + text.slice(0, 70).trim() + (text.length > 70 ? '…' : '') + '"' : '';
+}
+// Close the current conversation: keep a one-line summary in the notebook (the coach reads the last few) and clear
+// the chat, so each visit starts fresh instead of scrolling through old talk.
+function archiveChat(s) {
+  const said = s.chat.filter(m => m.who === 'me' && m.text);
+  if (said.length) {
+    const topics = [...new Set(s.chat.filter(m => m.who === 'co' && m.topic).map(m => m.topic))];
+    const about = topics.length ? topics : said.slice(0, 3).map(m => '"' + m.text.slice(0, 60).trim() + (m.text.length > 60 ? '…' : '') + '"');
+    const hw = s.chat.map(m => /^HOMEWORK:\s*(.+)$/m.exec(m.text || '')).filter(Boolean).map(x => x[1].trim());
+    const at = (s.chat[0] && s.chat[0].at) || Date.now();
+    const day = new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    s.notebook.past = (s.notebook.past || []).concat([{ at, text: day + ': talked about ' + about.slice(0, 5).join('; ') + (hw.length ? '. Homework set: ' + hw.slice(-2).join('; ') : '') + '.' }]).slice(-10);
+  }
+  s.chat = []; s.openQuestion = null;
+}
+// A new page visit (tab closed and opened again) starts a new conversation. sessionStorage lasts as long as the tab.
+(function newVisitNewConversation() {
+  try {
+    let id = sessionStorage.getItem('cl_visit'); if (!id) { id = String(Date.now()); sessionStorage.setItem('cl_visit', id); }
+    const s = coachState();
+    if (s.visit !== id) { if (s.chat.length) archiveChat(s); s.visit = id; saveCoach(s); }
+  } catch (e) { }
+})();
 function briefText(B) {
   return 'BRIEF (private, from the Analyst):\nFacts:\n- ' + B.facts.join('\n- ') + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (follow in order, one or two sentences per step):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
 }
@@ -417,37 +483,52 @@ async function coachSay0(tc, text, opening) {
   if (!opening) { s.chat.push({ who: 'me', text, at: Date.now() }); saveCoach(s); renderCoachLog(); }
   // a move they suggest for the position on the board gets checked by Stockfish before the brief is written
   let idea = null; if (!opening) { try { idea = await moveIdea(text, s); } catch (e) { } }
+  let rereadMiss = false;
+  if (!opening && !idea && /\bagain\b|re-?read|my (?:last |previous |earlier )?(?:message|analysis|idea|move|reasoning)|what i (?:said|wrote|meant)/i.test(text)) {
+    const em = earlierMoveMsg(s);
+    if (em) { try { idea = await moveIdea(em.text, em.st); if (idea) idea.recalled = em.text; } catch (e) { } }
+    else rereadMiss = s.chat.slice(-12).some(m => m.who === 'me' && /\b[a-h][1-8]\b/.test(m.text || ''));
+  }
   const B = analystBrief(opening ? '' : text);
   if (idea) { const F = ideaFacts(idea); B.idea = idea; B.facts.push(...F.facts); B.directions.unshift(...F.dirs); if (B.intent !== 'feelings') { B.intent = 'idea'; B.plan = replyPlan('idea', coachState().player); B.directions = B.directions.filter(x => !/HOMEWORK/.test(x)); } }
-  else if (!opening && /\b[a-h][1-8]\b|\b[KQRBN]x?[a-h][1-8]|\bO-O/.test(text) && !talkPosition(coachState()) && B.intent === 'general') { B.noBoard = true; B.directions.unshift('They name moves, but no position is on the board in this conversation, so you cannot check them. Do not judge the moves. Ask which game and move it was, or suggest they tap "Go over my last loss" so the position comes up.'); }
+  else if (!opening && (rereadMiss || /\b[a-h][1-8]\b|\b[KQRBN]x?[a-h][1-8]|\bO-O/.test(text)) && !talkPosition(coachState()) && B.intent === 'general') { B.noBoard = true; B.directions.unshift('They name moves, but no position is on the board in this conversation, so you cannot check them. Do not judge the moves. Ask which game and move it was, or suggest they tap "Go over my last loss" so the position comes up.'); }
   if (COACH.context) { B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.intent = 'review'; B.plan = replyPlan('review', coachState().player); COACH.context = null; }
   if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.thought ? 'thought' : 'checkin'; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(opening.thought ? 'thought' : 'checkin', coachState().player); }
   const brief = briefText(B);
   const s2 = coachState(); s2.lastSession = Date.now();
-  const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null };
+  const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null, topic: topicOf(B, text, opening) };
   s2.chat.push(entry); saveCoach(s2);
   renderCoachLog();
   for (let attempt = 0; ; attempt++) {
+  let got = 0, promptChars = 0;
   try {
     if (COACH.status === 'ready' && COACH.engine) {
       entry.text = '';
-      const hist = s2.chat.slice(-11, opening ? -1 : -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: (m.text || '').replace(/\n\((?:The AI model|[^()]*'s AI model)[^]*$/, '') }));
-      const messages = [{ role: 'system', content: coachSystem(tc.c, tc.L.personality) + '\n\n' + brief }].concat(hist, [{ role: 'user', content: opening ? '(The player has just opened the Coach tab. Start the conversation.)' : text }]);
+      const sys = coachSystem(tc.c, tc.L.personality) + '\n\n' + brief, last = { role: 'user', content: opening ? '(The player has just opened the Coach tab. Start the conversation.)' : text };
+      let hist = s2.chat.slice(-11, opening ? -1 : -2).map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: (m.text || '').replace(/\n\((?:The AI model|[^()]*'s AI model)[^]*$/, '') }));
+      // phones: keep the prompt short (less memory and less work for the graphics chip); after a crash, shorter still
+      const budget = COACH.compact ? 3500 : COACH.dev && COACH.dev.mobile ? 6500 : 1e9;
+      if (COACH.compact) hist = hist.slice(-2);
+      while (hist.length && sys.length + last.content.length + hist.reduce((a, m) => a + m.content.length, 0) > budget) hist = hist.slice(1);
+      const messages = [{ role: 'system', content: sys }].concat(hist, [last]);
+      promptChars = messages.reduce((a, m) => a + m.content.length, 0);
       const req = { messages, stream: true, temperature: 0.7, max_tokens: 220 };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
       if (COACH.model && COACH.model.cpu) { req.max_tokens = 180; req.messages = [messages[0]].concat(messages.slice(1).slice(-5)); }
       const chunks = COACH.model && COACH.model.cpu ? await COACH.engine.cpu.createChatCompletion(req) : await COACH.engine.chat.completions.create(req);
-      for await (const ch of chunks) { entry.text += (ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content) || ''; updLastBubble(entry.text); }
+      for await (const ch of chunks) { const t = (ch.choices[0] && ch.choices[0].delta && ch.choices[0].delta.content) || ''; if (t) got++; entry.text += t; updLastBubble(entry.text); }
+      if (COACH.model && !COACH.model.cpu && LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); // it works here after all
     } else entry.text = builtinReply(tc.c, B, text);
     break;
   } catch (e0) {
     let e = e0;
     const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e);
-    // the browser shut the model down (usually on phones, after the tab was in the background): restart it from
-    // the cached files and try the same reply once more
-    if (dead && attempt === 0) { entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
-    if (dead) { COACH.engine = null; COACH.status = 'builtin'; COACH.msg = ''; }
-    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model stopped' + (dead ? ': the browser shut it down, which phones do to save memory when a tab is in the background. Tap Wake ' + tc.c.name + ' above to start it again (no download).' : ' (' + String(e.message || e).slice(0, 100) + ').') + ' That reply came from the built-in coach.)';
+    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? 'f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
+    // the graphics device was lost (on phones, usually memory): restart from the cached files with lighter settings
+    // (shorter prompt, smaller context) and try the same reply once more
+    if (dead && attempt === 0) { COACH.compact = true; entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
+    if (dead) { COACH.engine = null; COACH.status = 'builtin'; COACH.msg = ''; LS.set('coachGpuBad', { model: COACH.model.id, at: Date.now() }); }
+    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model ' + (dead ? 'crashed on this device\'s graphics chip and didn\'t recover, even with lighter settings. "Crash details" under Status above say why; you can tap Wake to try again, or pick Tiny (processor).' : 'stopped (' + String(e.message || e).slice(0, 100) + ').') + ' This reply came from the built-in coach.)';
     if (dead) renderCoach();
     break;
   }
@@ -475,6 +556,7 @@ function renderCoachLog() {
   log.querySelectorAll('.board.cb').forEach(el => { const m = s.chat[+el.dataset.i]; const b = Board(el); b.set(m.show.fen, { orient: m.show.orient, arrows: m.show.arrows }); });
   log.scrollTop = log.scrollHeight;
   const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
+  const nw = $('#coachNew'); if (nw) nw.hidden = !s.chat.some(m => m.who === 'me');
 }
 function readHTML(s, c) {
   const P = s.player; if (!P) return '';
@@ -492,19 +574,25 @@ function renderCoach() {
   const tc = theCoach(), s = coachState();
   if (!tc) { body.innerHTML = '<div class="wrap empty">Your coach is assigned with your style layer. Analyse your games first (or take the personality test on the Style tab).</div>'; return; }
   const { c } = tc;
+  // a conversation left for 6 hours is over: summarise it and start fresh
+  if (s.chat.length && !COACH.busy && Date.now() - (s.chat[s.chat.length - 1].at || 0) > 6 * 3600e3) { archiveChat(s); saveCoach(s); }
+  const bad = LS.get('coachGpuBad', null), diag = (LS.get('coachDiag', []) || []).length;
   const status = COACH.status === 'ready' ? 'Thinking with ' + COACH.model.label.split(',')[0] + ', running on this device' + (COACH.model.cpu ? ' (on the processor, so replies take longer).' : '.') : COACH.status === 'loading' ? 'Waking up…' : COACH.status === 'builtin' ? 'Built-in mode: short answers from your analysis, no AI model.' : 'Asleep.';
   const nb = s.notebook;
   body.innerHTML = '<div class="wrap"><div class="coachHead"><div><div class="note">Your coach, the patron of the ' + esc(tc.L.name.replace('The ', '')) + ' row</div><h1 style="margin:.1em 0">' + esc(c.name) + ', ' + esc(c.title) + '</h1><p class="note">' + esc(c.temper) + '</p></div></div>' +
     '<div class="card"><p class="note"><b>Status:</b> ' + esc(status) + ' <span id="coachStatus">' + esc(COACH.msg || '') + '</span></p>' +
     (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">Pick for this device (recommended)</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
+    (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Waking it now uses lighter settings; if it still crashes, pick Tiny (processor): slower, but it doesn\'t use the graphics chip.</p>' : '') +
+    (diag ? '<details><summary class="note">Crash details</summary><pre id="coachDiagTx" style="white-space:pre-wrap;font-size:12px;user-select:text">' + esc(diagText()) + '</pre><button type="button" class="alt" id="coachDiagCopy">Copy crash details</button></details>' : '') +
     '</div>' +
     playSetupHTML(c) + readHTML(s, c) +
-    '<h3 style="margin:16px 0 0">Talk to ' + esc(c.name) + '</h3>' +
+    '<div class="row" style="justify-content:space-between;align-items:center;margin:16px 0 0"><h3 style="margin:0">Talk to ' + esc(c.name) + '</h3>' + '<button type="button" class="alt" id="coachNew"' + (s.chat.some(m => m.who === 'me') ? '' : ' hidden') + '>New conversation</button>' + '</div>' +
     '<div id="coachLog" class="chat"></div>' +
     '<div class="chips">' + ['What should I work on next?', 'Why do I keep losing?', 'Go over my last loss', 'I\'m on tilt', 'How are my openings?', 'My goal is '].map(q => '<button type="button" class="alt chip">' + esc(q) + '</button>').join('') + '</div>' +
     '<div class="row"><textarea id="coachIn" rows="2" placeholder="Ask ' + esc(c.name) + ' anything: a position, a habit, how you feel about your chess…" style="flex:1"></textarea><button type="button" class="go" id="coachSend">Send</button></div>' +
     '<details style="margin:14px 0 28px"><summary>' + esc(c.name) + '\'s notebook on you</summary><p class="note">Kept on this device only. ' + esc(c.name) + ' reads it before every reply.</p>' +
     '<p><b>Goals:</b> ' + esc(nb.goals.join('; ') || 'none yet') + '</p><p><b>Struggles you mentioned:</b> ' + esc(nb.struggles.join('; ') || 'none yet') + '</p><p><b>Notes:</b> ' + esc(nb.notes.join('; ') || 'none yet') + '</p>' +
+    '<p><b>Past conversations:</b></p><ul>' + ((nb.past || []).length ? nb.past.slice().reverse().map(p => '<li>' + esc(p.text) + '</li>').join('') : '<li>none yet</li>') + '</ul>' +
     '<p><b>Homework:</b></p><ul>' + (nb.homework.length ? nb.homework.map((h, i) => '<li><label><input type="checkbox" data-hw="' + i + '"' + (h.done ? ' checked' : '') + '> ' + esc(h.text) + '</label></li>').join('') : '<li>none yet</li>') + '</ul>' +
     '<button type="button" class="alt" id="coachForget">Clear the notebook and chat</button></details>' +
     '<p class="note" style="padding-bottom:24px">The AI only does the talking. Every fact about your games comes from Stockfish and your analysis, which the Analyst briefs it with. Small models still make mistakes in wording: if something sounds off, check it on the board. Models: Qwen3 and Qwen2.5 (Apache 2.0) and Llama 3.2 (Built with Llama), run by WebLLM, or by wllama on the processor.</p></div>';
@@ -522,5 +610,7 @@ function renderCoach() {
   $('#coachIn').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
   body.querySelectorAll('.chip').forEach(b => b.onclick = () => { const q = b.textContent; if (/ $/.test(q)) { $('#coachIn').value = q; $('#coachIn').focus(); } else { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(q); } });
   body.querySelectorAll('[data-hw]').forEach(cb => cb.onchange = () => { const s2 = coachState(); s2.notebook.homework[+cb.dataset.hw].done = cb.checked; saveCoach(s2); });
+  const nw = $('#coachNew'); if (nw) nw.onclick = () => { if (COACH.busy) return; const s4 = coachState(); archiveChat(s4); saveCoach(s4); renderCoach(); };
+  const dc = $('#coachDiagCopy'); if (dc) dc.onclick = () => { const t = diagText(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => { dc.textContent = 'Copied'; }).catch(() => { const r = document.createRange(); r.selectNodeContents($('#coachDiagTx')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); dc.textContent = 'Selected: tap Copy'; }); };
   const fg = $('#coachForget'); if (fg) fg.onclick = () => { LS.set('coach', null); renderCoach(); };
 }
