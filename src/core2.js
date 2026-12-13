@@ -19,7 +19,7 @@ const THEMES = {
   'Interference': ['Put a piece between an enemy piece and what it defends.', 'Look for lines of defence you can block with tempo.'],
   'Clearance Sacrifice': ['Give up a piece to clear a square, file or diagonal for another.', 'Notice when your own piece is in the way of a stronger idea.'],
   'X-Ray Attack': ['A piece attacks or defends through another piece on the same line.', 'Count pieces lined up on files and diagonals, both yours and theirs.'],
-  'Zugzwang/Zwischenzug': ['An in-between move (or a position where any move worsens things).', 'Before the "automatic" recapture, check for a stronger check or threat first.'],
+  'Zugzwang/Zwischenzug': ['A zwischenzug is an in-between move: instead of the "automatic" recapture, you first play a check or a bigger threat that the opponent must answer, and take back afterwards, on better terms. (Chess.com files zugzwang, where any move makes things worse, under the same theme; Chess Lens finds the in-between moves.)', 'Before the "automatic" recapture, check for a stronger check or threat first.'],
   'Desperado': ['A doomed piece grabs material before it is lost.', 'When a piece is lost anyway, see what it can take on its way out.'],
   'Windmill': ['A see-saw of discovered checks wins material move after move.', 'Look for a rook and bishop combination around the enemy king.'],
   'Sacrifice': ['Give up material for a bigger gain: mate, material back, or a winning attack.', 'Check every capture and check, even those that seem to lose material.'],

@@ -53,14 +53,27 @@ const DB = (() => {
     const d = await open(); if (!d) return [...mem[store].values()];
     try { return await new Promise(res => { const q = d.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([...mem[store].values()]); }); } catch (e) { return [...mem[store].values()]; }
   }
+  // only one player's games: keys start with "user|"
+  async function byUser(user) {
+    const d = await open(); if (!d) return [...mem.games.values()].filter(r => r.user === user);
+    try { return await new Promise(res => { const q = d.transaction('games').objectStore('games').getAll(IDBKeyRange.bound(user + '|', user + '|\uffff')); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); }); } catch (e) { return []; }
+  }
   async function clear() {
     mem.games.clear(); mem.raw.clear();
     const d = await open(); if (!d) return;
     for (const s of ['games', 'raw']) { try { await new Promise(res => { const t = d.transaction(s, 'readwrite'); t.objectStore(s).clear(); t.oncomplete = res; t.onerror = res; }); } catch (e) {} }
   }
-  return { put, get, all, clear };
+  return { put, get, all, byUser, clear };
 })();
 const STORE = new Map(); // key -> analysed game record
+// Only the games of players you look at are kept in memory (about 50 KB per game): the current player at start-up,
+// another when you analyse them. Everyone else's analyses stay on disk.
+const LOADED = new Set();
+async function loadUser(user) {
+  if (!user || LOADED.has(user)) return;
+  LOADED.add(user);
+  for (const r of await DB.byUser(user)) if (!STORE.has(r.key)) STORE.set(r.key, r);
+}
 
 /* ---------------- style layers ---------------- */
 let LAYERS_READY = null, TESTSET = [];
@@ -199,7 +212,10 @@ function promote(color, cb) {
 // Stockfish 19 lite. Tried in order: this site's own copy (WebAssembly), jsDelivr's copy (WebAssembly, checked
 // against the official file's SHA-256), then the pure-JavaScript build (slow, for devices that can't run WebAssembly).
 // The real error from each attempt is kept, and a failed start can be retried.
-const Engine = (() => {
+// makeEngine(): one Stockfish worker with its own queue. The main engine serves the page (coach, lessons, play);
+// an analysis run adds a few more (see analysisLanes) so several games are analysed at once, one per processor core.
+function makeEngine(opt) {
+  opt = opt || {};
   let w = null, ready = null, listeners = [], q = Promise.resolve();
   const state = { status: 'idle', err: '', kind: null, slow: false, log: [], stage: '' };
   const SF_JS = 'https://cdn.jsdelivr.net/npm/stockfish@19.0.1/bin/stockfish-19-lite-single.js';
@@ -230,7 +246,7 @@ const Engine = (() => {
     const L = typeof currentLayer === 'function' ? currentLayer() : null;
     return state.status === 'ready' ? 'Stockfish 19' + (state.slow ? ' (compatibility mode)' : '') + (L ? ' · ' + L.name + ' layer' : '') : state.status === 'loading' ? 'Engine: starting…' : state.status === 'error' ? 'Engine unavailable' : 'Engine: idle';
   }
-  function setState(s, e) { state.status = s; if (e != null) state.err = e; const el = $('#engState'); if (el) el.textContent = label(); }
+  function setState(s, e) { state.status = s; if (e != null) state.err = e; if (!opt.main) return; const el = $('#engState'); if (el) el.textContent = label(); }
   function tryOne(a) {
     return new Promise((res, rej) => {
       let wk = null, done = false, timer = null, stage = 'loading';
@@ -240,7 +256,7 @@ const Engine = (() => {
         const l = typeof ev.data === 'string' ? ev.data : '';
         if (l.startsWith('engine-stage ')) { stage = l.slice(13); state.stage = a.label + ': ' + stage; return; }
         if (l.startsWith('engine-error')) { fail(l.slice(13) + ' (while ' + stage + ')'); return; }
-        if (l === 'uciok') { stage = 'handshake'; wk.postMessage('setoption name Hash value 32'); wk.postMessage('isready'); }
+        if (l === 'uciok') { stage = 'handshake'; wk.postMessage('setoption name Hash value ' + (opt.hash || 32)); wk.postMessage('isready'); }
         else if (l === 'readyok' && !done) { done = true; clearTimeout(timer); res(wk); }
       };
       wk.onerror = e => { if (e && e.preventDefault) e.preventDefault(); fail((e && e.message ? e.message : 'the engine file failed to load') + ' (while ' + stage + ')'); };
@@ -252,7 +268,7 @@ const Engine = (() => {
     if (ready) return ready;
     ready = (async () => {
       setState('loading', ''); state.log = [];
-      for (const a of ATTEMPTS) {
+      for (const a of (opt.only ? ATTEMPTS.filter(x => x.id === opt.only) : ATTEMPTS)) {
         state.stage = a.label;
         try {
           const wk = await tryOne(a);
@@ -303,8 +319,21 @@ const Engine = (() => {
     return p;
   }
   function newGame() { const p = q.then(() => start()).then(() => new Promise(res => { const f = l => { if (l === 'readyok' || l === '__crash__') { listeners = listeners.filter(x => x !== f); res(); } }; listeners.push(f); w.postMessage('ucinewgame'); w.postMessage('isready'); setTimeout(() => { listeners = listeners.filter(x => x !== f); res(); }, 15000); })); q = p.catch(() => {}); return p; }
-  return { start, restart, analyse, newGame, state, refreshLabel: () => setState(state.status) };
-})();
+  function terminate() { try { w && w.terminate(); } catch (e) {} w = null; ready = null; listeners = []; q = Promise.resolve(); state.status = 'idle'; }
+  return { start, restart, analyse, newGame, terminate, state, refreshLabel: () => setState(state.status) };
+}
+const Engine = makeEngine({ main: true });
+// How many engines analyse at once: one per core, leaving one core for the page, at most 4 (6 on 12+ cores),
+// 2 on phones, 1 for the slow compatibility build or a device with little memory. Each uses a 32 MB hash, like the main one, so a game gets the same evaluation whichever engine analysed it.
+function analysisLanes() {
+  if (Engine.state.slow) return 1;
+  const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform || ''));
+  let n = Math.max(1, cores - 1);
+  n = Math.min(n, mobile ? 2 : cores >= 12 ? 6 : 4, mem <= 2 ? 1 : mem < 4 ? 2 : 8);
+  const forced = LS.get('lanes', null); if (forced) n = Math.max(1, Math.min(8, +forced));
+  return n;
+}
 
 /* ---------------- games: parsing & fetching ---------------- */
 function parseTime(dateStr, timeStr) {
@@ -412,15 +441,16 @@ async function runAnalysis(user, games, depth) {
   if (RUN.active) return;
   RUN.active = true; RUN.paused = false; RUN.stop = false; keepAwake(true);
   $('#progCard').hidden = false; $('#pauseBtn').textContent = 'Pause';
+  await loadUser(user);
   const todo = games.filter(g => !storedFor(user, g.id, depth));
   const total = todo.reduce((n, g) => n + g.moves.length + 1, 0);
-  let done = 0, t0 = performance.now(), posDone = 0, gi = 0;
+  let done = 0, t0 = performance.now(), posDone = 0, started = 0, lanes = [Engine], failed = null;
   const upd = (txt) => {
     const el = (performance.now() - t0) / 1000;
     const per = posDone ? el / posDone : 0.15;
     const left = Math.max(0, total - posDone) * per;
     $('#progBar').style.width = (total ? posDone / total * 100 : 100) + '%';
-    $('#progTitle').textContent = RUN.paused ? 'Paused' : 'Analysing game ' + Math.min(gi, todo.length) + ' of ' + todo.length;
+    $('#progTitle').textContent = RUN.paused ? 'Paused' : 'Analysing game ' + Math.min(Math.max(started, 1), todo.length) + ' of ' + todo.length + (lanes.length > 1 ? ' (' + lanes.length + ' at a time)' : '');
     $('#progEta').textContent = posDone > 20 ? '~' + (left > 5400 ? (left / 3600).toFixed(1) + ' h' : Math.ceil(left / 60) + ' min') + ' left' : '';
     $('#progText').textContent = txt || ((games.length - todo.length) + ' already analysed on this device · ' + done + ' new games done');
   };
@@ -434,40 +464,65 @@ async function runAnalysis(user, games, depth) {
     $('#engRetry').onclick = () => { $('#progText').textContent = 'Retrying…'; runAnalysis(user, games, depth); };
     return;
   }
+  // extra engines, one per spare core; any that fail to start are simply left out
+  const want = Math.min(analysisLanes(), Math.max(1, todo.length)), extra = [];
+  for (let k = 1; k < want; k++) extra.push(makeEngine({ only: Engine.state.kind }));
+  await Promise.all(extra.map(E => E.start().then(() => lanes.push(E), () => E.terminate())));
   clearInterval(est);
   if (Engine.state.slow) depth = Math.min(depth, 10);
-  for (const g of todo) {
-    gi++;
-    if (RUN.stop) break;
-    await Engine.newGame();
+  const queue = todo.slice();
+  // one game on one engine; returns the evals, or null if stopped
+  async function oneGame(E, g) {
+    await E.newGame();
     const ch = C.load(START); const fens = [ch.fen()];
     for (const u of g.moves) { C.tryMove(ch, u); fens.push(ch.fen()); }
     const evals = [];
     for (let i = 0; i < fens.length; i++) {
       while (RUN.paused && !RUN.stop) { upd(); await sleep(300); }
-      if (RUN.stop) break;
+      if (RUN.stop) return null;
       const c = C.load(fens[i]); const term = C.terminalOf(c);
       if (term) { evals.push({ terminal: term }); posDone++; continue; }
       let r;
-      try { r = await Engine.analyse(fens[i], { depth, multipv: 2 }); }
+      try { r = await E.analyse(fens[i], { depth, multipv: 2 }); }
       catch (err) {
-        $('#progText').textContent = 'The engine stopped (' + err.message + '). Restarting it…';
-        try { await Engine.restart(); await Engine.newGame(); r = await Engine.analyse(fens[i], { depth, multipv: 2 }); }
-        catch (err2) { RUN.active = false; keepAwake(false); $('#progTitle').textContent = 'The engine stopped'; $('#progText').innerHTML = 'Details: ' + esc(err2.message) + '. Finished games are saved. <button type="button" class="go" id="engRetry">Continue</button>'; $('#engRetry').onclick = () => runAnalysis(user, games, depth); return; }
+        $('#progText').textContent = 'An engine stopped (' + err.message + '). Restarting it…';
+        await E.restart(); await E.newGame(); r = await E.analyse(fens[i], { depth, multipv: 2 }); // a second failure ends this lane
       }
       const l1 = r.lines[0] || { cp: 0, pv: [r.bestmove] }, l2 = r.lines[1];
       evals.push({ cp: l1.cp, mate: l1.mate, best: l1.pv[0], pv: l1.pv.slice(0, 8), cp2: l2 ? l2.cp : null, mate2: l2 ? l2.mate : null, best2: l2 ? l2.pv[0] : null });
       posDone++;
       if (posDone % 4 === 0) upd();
     }
-    if (RUN.stop && evals.length < fens.length) break;
-    const rec = { key: keyOf(user, g.id, depth), user, id: g.id, depth, meta: g.meta, moves: g.moves, clocks: g.clocks, evals, v: CORE_VER, at: Date.now() };
-    rec.recs = C.analyseGame({ moves: g.moves, clocks: g.clocks, base: g.meta.base, inc: g.meta.inc }, evals);
-    STORE.set(rec.key, rec); await DB.put('games', rec);
-    done++; REPORT_DIRTY = true; upd();
-    if (done % 5 === 0 || done === 1) liveSummary(user);
+    return evals;
   }
+  async function lane(E) {
+    for (let g; !RUN.stop && (g = queue.shift());) {
+      started++;
+      let evals;
+      try { evals = await oneGame(E, g); }
+      catch (err) {
+        queue.unshift(g); started--;
+        if (E !== Engine) { E.terminate(); lanes = lanes.filter(x => x !== E); upd(); return; } // the other engines carry on
+        failed = err; RUN.stop = true; return;
+      }
+      if (!evals) return;
+      const rec = { key: keyOf(user, g.id, depth), user, id: g.id, depth, meta: g.meta, moves: g.moves, clocks: g.clocks, evals, v: CORE_VER, at: Date.now() };
+      rec.recs = C.analyseGame({ moves: g.moves, clocks: g.clocks, base: g.meta.base, inc: g.meta.inc }, evals);
+      STORE.set(rec.key, rec); await DB.put('games', rec);
+      done++; REPORT_DIRTY = true; upd();
+      if (done % 5 === 0 || done === 1) liveSummary(user);
+    }
+  }
+  upd();
+  await Promise.all(lanes.map(lane));
+  for (const E of extra) E.terminate();
   RUN.active = false; keepAwake(false);
+  if (failed) {
+    $('#progTitle').textContent = 'The engine stopped';
+    $('#progText').innerHTML = 'Details: ' + esc(failed.message) + '. Finished games are saved. <button type="button" class="go" id="engRetry">Continue</button>';
+    $('#engRetry').onclick = () => { Engine.restart().catch(() => {}); runAnalysis(user, games, depth); };
+    REPORT_DIRTY = true; savedNote(); return;
+  }
   $('#progTitle').textContent = RUN.stop ? 'Stopped' : 'Done';
   $('#progBar').style.width = '100%'; $('#progEta').textContent = '';
   REPORT_DIRTY = true; savedNote();
@@ -1201,17 +1256,16 @@ async function init() {
   $('#clearBtn').onclick = () => {
     const box = $('#modalBox'); box.innerHTML = '<h3>Clear saved analyses?</h3><p>This deletes every analysed game stored on this device. Your Chess.com account is not affected.</p><div class="row"><button type="button" id="xNo">Keep them</button><button type="button" class="go" id="xYes">Delete</button></div>';
     $('#modal').classList.add('on'); $('#xNo').onclick = () => $('#modal').classList.remove('on');
-    $('#xYes').onclick = async () => { await DB.clear(); STORE.clear(); REPORT = null; REPORT_DIRTY = true; LESSONS = null; $('#modal').classList.remove('on'); savedNote(); };
+    $('#xYes').onclick = async () => { await DB.clear(); STORE.clear(); LOADED.clear(); REPORT = null; REPORT_DIRTY = true; LESSONS = null; $('#modal').classList.remove('on'); savedNote(); };
   };
   window.addEventListener('hashchange', route);
   route();
   hero();
   loadLayers();
   Engine.start().catch(() => {});
-  const all = await DB.all('games');
-  for (const r of all) STORE.set(r.key, r);
+  await loadUser(settings().user);
   savedNote();
-  if (all.length) REPORT_DIRTY = true;
+  if (STORE.size) REPORT_DIRTY = true;
   const v = (location.hash || '').slice(1); if (v && v !== 'analyse') route();
 }
 init();

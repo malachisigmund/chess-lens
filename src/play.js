@@ -280,3 +280,5 @@ function wirePlaySetup() {
     playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label });
   };
 }
+// ?debug in the address exposes internals for testing and speed checks
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState };
