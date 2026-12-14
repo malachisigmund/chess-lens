@@ -867,7 +867,7 @@ async function openTest() {
 }
 
 /* ---------------- master pack & lessons ---------------- */
-let PACK = null, LESSONS = null;
+let PACK = null, LESSONS = null, PENDING_LESSON = null; // PENDING_LESSON: a lesson to open when Train shows (set from the coach)
 async function loadPack() {
   if (PACK) return PACK;
   try { const r = await fetch('pack.json'); PACK = r.ok ? await r.json() : []; } catch (e) { PACK = []; }
@@ -945,6 +945,7 @@ async function renderTrain() {
   body.innerHTML = h;
   body.querySelectorAll('.lesson .board').forEach(el => { const b = Board(el, { coords: false }); const f = el.dataset.fen; b.set(f, { orient: f.split(' ')[1] }); });
   body.querySelectorAll('.lesson').forEach(el => el.onclick = () => openLesson(LESSONS[+el.dataset.l], 0));
+  if (PENDING_LESSON) { const L = LESSONS.find(l => l.id.startsWith(PENDING_LESSON)); PENDING_LESSON = null; if (L) openLesson(L, 0); }
 }
 
 /* ---------------- overlay ---------------- */

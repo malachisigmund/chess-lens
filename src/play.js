@@ -20,6 +20,18 @@ function coachMove(fen, lines, elo) {
   const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null });
   return m ? m.uci : lines[0].pv[0];
 }
+// Positions from the games of the two players behind your style (the Train tab's "Think like" decisions: several
+// moves were about equal and they chose theirs). After your first move the coach says what they played.
+function gmStarts() {
+  const L = currentLayer(); if (!L || !L.personality || !PACK) return [];
+  return PACK.filter(p => p.kind === 'style' && L.personality.players.includes(p.star) && p.played)
+    .map(p => ({ fen: p.fen, color: p.fen.split(' ')[1], label: 'A position from ' + C.playerName(p.star) + '\'s games', gm: { name: C.playerName(p.star), played: p.played, playedSan: p.playedSan } }));
+}
+function gmVerdict(gm, fen, u, loss) {
+  if (u === gm.played) return 'That is exactly what ' + gm.name + ' played here. Now let\'s play it out.';
+  const L = currentLayer(), f = L ? C.styleFit(fen, gm.played, L.id) : null;
+  return gm.name + ' played ' + gm.playedSan + ' here' + (f && f.top ? ', ' + C.VALUE[f.top] : '') + '. ' + (loss <= 4 ? 'Yours is about as good, so we play on from yours.' : 'Yours costs a little more; keep ' + gm.playedSan + ' in mind as we play on.');
+}
 // training starts taken from the player's own analysed games
 function trainingStarts() {
   const R = ensureReport(); if (!R) return { mistakes: [], convert: [], defend: [] };
@@ -87,7 +99,7 @@ function ownPlanLine(fen, u) {
 async function playStart(opts) {
   const ch = C.load(opts.fen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'); if (!ch) return;
   const you = opts.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : opts.color;
-  PLAY.game = { startFen: ch.fen(), fen: ch.fen(), you, elo: opts.elo, teach: opts.teach, label: opts.label || 'New game', moves: [], fens: [ch.fen()], evals: [], takebacks: 0, hints: 0, hintStep: 0, over: null, talk: coachLine('start', opts.label && opts.label !== 'New game' ? 'From your game: ' + opts.label + '.' : null) };
+  PLAY.game = { gm: opts.gm || null, startFen: ch.fen(), fen: ch.fen(), you, elo: opts.elo, teach: opts.teach, label: opts.label || 'New game', moves: [], fens: [ch.fen()], evals: [], takebacks: 0, hints: 0, hintStep: 0, over: null, talk: coachLine('start', opts.gm ? 'A position from ' + opts.gm.name + '\'s games, where several moves were fine. Play the one you would choose, and I will tell you theirs.' : opts.label && opts.label !== 'New game' ? 'From your game: ' + opts.label + '.' : null) };
   PLAY.on = true; renderPlay();
   await playTurn();
 }
@@ -150,6 +162,7 @@ async function playUserMove(u) {
         G.pendingBlunder = { i, before, u, loss, what }; G.talk = coachLine('blunder', what); renderPlay(); return;
       } else if (loss >= 6) G.talk = coachLine('mistake');
       else if (react && Math.random() < 0.5) G.talk = react;
+      if (G.gm && G.moves.length === 1 && loss < 15) G.talk = gmVerdict(G.gm, before, u, loss);
     }
   }
   renderPlay();
@@ -310,20 +323,23 @@ function playSetupHTML(c) {
   const opt = (k, arr, label) => arr.length ? '<option value="' + k + '">' + esc(label) + ' (' + arr.length + ')</option>' : '';
   const s = coachState(), pg = (s.playGames || []).slice(-5);
   return '<div class="card" style="margin:10px 0"><h3 style="margin-top:0">Play ' + esc(c.name) + '</h3><p class="note">' + esc(c.name) + ' plays in its own style at the level you set. In teaching mode it stops you after a blunder, gives hints when you ask (an idea, then the piece, then the move), and goes over the game with you afterwards.</p>' +
-    '<div class="row"><label>Start <select id="plFrom"><option value="new">A new game</option>' + opt('mistakes', T.mistakes, 'Your worst mistakes, replayed') + opt('convert', T.convert, 'Wins you didn\'t convert') + opt('defend', T.defend, 'Bad positions to hold') + '</select></label>' +
+    '<div class="row"><label>Start <select id="plFrom"><option value="new">A new game</option>' + opt('mistakes', T.mistakes, 'Your worst mistakes, replayed') + opt('convert', T.convert, 'Wins you didn\'t convert') + opt('defend', T.defend, 'Bad positions to hold') + opt('gm', gmStarts(), gmLabel()) + '</select></label>' +
     '<label>You play <select id="plColor"><option value="w">White</option><option value="b">Black</option><option value="random">Random</option></select></label></div>' +
     '<div class="row"><label>Level <input type="range" id="plElo" min="400" max="2800" step="50" value="' + lvl + '"> <b id="plEloV">' + lvl + '</b></label><label><input type="checkbox" id="plTeach" checked> Teaching mode</label></div>' +
     '<button type="button" class="go" id="plGo">Start</button>' +
     (pg.length ? '<p class="note" style="margin-top:10px">Recent games with ' + esc(c.name) + ': ' + pg.map(g => (g.result === 'win' ? 'won' : g.result === 'draw' ? 'drew' : 'lost') + ' at ' + g.elo + (g.acc != null ? ' (' + g.acc.toFixed(0) + '%)' : '')).join(', ') + '.</p>' : '') + '</div>';
 }
+const gmLabel = () => { const L = currentLayer(); return L && L.personality ? 'Positions from ' + L.personality.players.map(k => C.playerName(k)).join(' and ') + '\'s games' : 'Master positions'; };
 function wirePlaySetup() {
   const el = $('#plElo'); if (!el) return;
+  // the master positions come with the pack, loaded on first use
+  if (!PACK) loadPack().then(() => { const sel = $('#plFrom'), n = gmStarts().length; if (sel && n && !sel.querySelector('option[value="gm"]')) sel.insertAdjacentHTML('beforeend', '<option value="gm">' + esc(gmLabel()) + ' (' + n + ')</option>'); });
   el.oninput = () => { $('#plEloV').textContent = el.value; };
   $('#plGo').onclick = () => {
     const from = $('#plFrom').value, elo = +el.value, teach = $('#plTeach').checked;
     const s = coachState(); s.playLevel = elo; saveCoach(s);
     if (from === 'new') return playStart({ color: $('#plColor').value, elo, teach });
-    const T = trainingStarts()[from]; const p = T[Math.floor(Math.random() * T.length)];
-    playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label });
+    const T = from === 'gm' ? gmStarts() : trainingStarts()[from]; if (!T.length) return; const p = T[Math.floor(Math.random() * T.length)];
+    playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label, gm: p.gm });
   };
 }

@@ -496,6 +496,113 @@ function judgeIntent(key, cmp, tone) {
   }
 }
 
+/* ---- what each style values, and what that changes in the coaching ----
+   A style's values are its layer's weights over the move intents (attack, initiative, risk, prophylaxis,
+   structure, space, activity, simplify, safety, tension). A move's fit to a style is those weights applied to the
+   move's intents; because fit is heavy-tailed and scaled differently per style, a move is "in style" when it is in
+   that style's top quarter (STYLE_Q: 25th/75th/90th percentile of fit over 2,273 moves: the candidates of 62
+   test positions and every move of 25 games around 900). The facts never change with style; what changes is
+   which moments are worth a lesson, the cure for a mistake, and what counts as playing well. */
+const STYLE_Q = { anaconda: [-0.83, 1.40, 3.34], artist: [-0.64, 1.27, 3.07], assassin: [-0.71, 1.27, 3.77], caveman: [-0.87, 1.70, 3.41], grappler: [-0.45, 1.02, 4.25], inventor: [-0.65, 1.44, 3.78], jester: [-0.66, 1.02, 2.44], machine: [-0.72, 1.61, 4.29], madscientist: [-0.58, 0.69, 2.20], magician: [-0.59, 1.33, 3.93], mastermind: [-0.60, 1.23, 4.01], professor: [-0.72, 1.35, 3.14], romantic: [-0.77, 1.28, 2.88], swindler: [-0.64, 1.52, 4.35], technician: [-0.73, 1.50, 3.82], wildcard: [-0.58, 1.19, 3.60] };
+const VALUE = { attack: 'going for their king', initiative: 'keeping the initiative', risk: 'taking a calculated risk', prophylaxis: 'stopping their idea first', structure: 'improving your pawn structure', space: 'gaining space', activity: 'making a piece more active', simplify: 'trading into a position you control', safety: 'keeping everything protected', tension: 'keeping the tension' };
+// what a style values most: its largest weight (the cures are written for these)
+function styleValues(layerId) { const L = C.layerFor && C.layerFor(layerId); return L ? Object.entries(L.w).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([d]) => d) : []; }
+function styleFit(fen, uci, layerId, F0) {
+  const L = C.layerFor && C.layerFor(layerId); if (!L || !uci) return null;
+  const it = C.intents(fen, uci, F0 || C.features(fen)); if (!it) return null;
+  // top: which of the style's three main values the move expresses most (none if it expresses none of them)
+  const z = C.zIntent(it.x), main = styleValues(layerId).slice(0, 3); let fit = 0, top = null, topV = 0;
+  for (const d of C.DIMS) { const v = (L.w[d] || 0) * z[d]; fit += v; if (main.includes(d) && v > topV) { topV = v; top = d; } }
+  const q = STYLE_Q[layerId] || [-0.7, 1.3, 3.5];
+  return { fit, top, level: fit >= q[2] ? 'strong' : fit >= q[1] ? 'in' : fit <= q[0] ? 'against' : 'neutral', q };
+}
+// The cure for a mistake, in the style's own terms: how a player who values X stops this kind of mistake while
+// staying true to X. By the style's main value and the mistake's family (FAMILY).
+const CURE = {
+  initiative: {
+    danger: 'Keep the initiative, but pay for it with time, not material: before each forcing move, check what it leaves loose. The move that keeps the pressure and leaves nothing hanging is the one you want.',
+    order: 'Your strength is making them react. Play the move that forces a reply first and the improving move second, and they never get a free move.',
+    time: 'A retreat hands the initiative back. If nothing is attacking the piece, find the move that makes them answer you instead.',
+    position: 'When nothing forcing works yet, prepare it: the move that brings one more piece toward the action keeps your initiative alive for the next move.',
+    chance: 'Pressure wins material too: when they leave something loose, take it first and keep pressing after.',
+    check: 'Out of check, pick the answer that lets you hit back next move, not the one that only survives.',
+    king: 'Your pressure needs a safe base: one move for your king now buys you ten moves of initiative later.' },
+  attack: {
+    danger: 'Attack with everything defended: before you go forward, count what you leave behind. A loose piece is where their counterattack starts.',
+    order: 'Bring the pieces first, then strike: an attack with one more attacker than they have defenders works, one short fails.',
+    time: 'Every move backwards is a move off the attack. If nothing hits the piece, use the move to bring another attacker.',
+    position: 'No attack yet? Point your pieces at their king now: attacks are won in the moves before they start.',
+    chance: 'Material wins attacks too: take what is free first, then go for the king with more pieces than they have.',
+    check: 'Out of check, choose the answer that keeps your attackers where they are.',
+    king: 'Attackers forget their own king. Before you push forward, check that one check of theirs does not stop everything.' },
+  activity: {
+    danger: 'An active piece is only worth it if it is safe: before you put a piece on a strong square, check who can take it there.',
+    order: 'Activate in the right order: first the move that improves a piece and gains time, then the rest.',
+    time: 'Your pieces want to be active. Pulling back a piece nothing attacks makes it passive for nothing: improve your worst piece instead.',
+    position: 'Find your worst piece and give it a job: that is usually the move here.',
+    chance: 'Active pieces create chances; take them. When their piece is loose, the active move is often simply the capture.',
+    check: 'Out of check, pick the answer that keeps your pieces active, not the one that buries them.',
+    king: 'Let your pieces be active, not your king: keep it safe while the pieces do the work.' },
+  prophylaxis: {
+    danger: 'Your question, "what do they want?", covers this one: ask it before every move, starting with "what can they take next?"',
+    order: 'Prevent first, then play your idea, except when your idea forces them to react: then it comes first.',
+    time: 'A retreat is good prophylaxis only when it stops something. If it stops nothing, it is a lost move: check what their next move would be.',
+    position: 'Ask what they want to do here, and play the move that stops it while improving a piece.',
+    chance: 'Prevention is not only defence: when their last move left something loose, the best prevention is taking it.',
+    check: 'Out of check, choose the answer that leaves them the fewest good follow-ups.',
+    king: 'You see their plans early: their attack on your king is the first plan to look for.' },
+  safety: {
+    danger: 'Your safety instinct is right, so make it complete: every move, check that every piece is protected or untouchable, not only the one you moved.',
+    order: 'Safe moves can still lose time: of two safe moves, the one that forces a reply comes first.',
+    time: 'Safety is not retreating: if nothing attacks the piece, it is already safe where it stands.',
+    position: 'When everything is safe, the next step is improvement: find the safe move that makes a piece better.',
+    chance: 'Taking free material is the safest move there is: check every move what they left unprotected.',
+    check: 'Out of check, the safest answer is usually the one that also covers your loose pieces.',
+    king: 'King safety is your strength: a few moves of preparation keep it that way.' },
+  structure: {
+    danger: 'A good structure means nothing if a piece falls: before improving your pawns, check what their pieces can take.',
+    order: 'Structure is long-term and tempo is now: make the forcing move first, then fix the pawns.',
+    time: 'Your pieces belong on the squares your pawns support: a retreat with no threat wastes the move that would put one there.',
+    position: 'Look at the pawns: the move that fixes a weakness of theirs or removes one of yours is usually it.',
+    chance: 'Take what they hang: a clean extra pawn is the best structure there is.',
+    check: 'Out of check, choose the answer that does not wreck your pawns.',
+    king: 'Keep the pawns in front of your king where they are: every push there is a weakness you cannot take back.' },
+  risk: {
+    danger: 'Risk is your weapon when it is counted: before a sharp move, check what it leaves loose. Calculated risk, not loose pieces.',
+    order: 'Complications work best when they have to find only moves: make the forcing move first.',
+    time: 'A retreat with no threat is the opposite of your game: keep the tension and make them decide.',
+    position: 'If nothing sharp works yet, keep the tension and improve a piece: your chance comes when they release it.',
+    chance: 'Even in a fight, take what is free first.',
+    check: 'Out of check, pick the answer that keeps the position hard for them, not for you.',
+    king: 'Take risks anywhere except around your king: keep that part solid.' }
+};
+function cureFor(layerId, kind) {
+  const fam = FAMILY[kind] || 'danger';
+  for (const d of styleValues(layerId)) if (CURE[d] && CURE[d][fam]) return CURE[d][fam];
+  return null;
+}
+// What this moment means for the player's own style: a move of their kind that did not hold (an overreach), or
+// their kind of move missed (the position asked for it and they played something else).
+function styleTag(fen, mineUci, betterUci, layerId, loss) {
+  const F0 = C.features(fen), a = styleFit(fen, mineUci, layerId, F0), b = styleFit(fen, betterUci, layerId, F0);
+  if (!a || !b) return null;
+  if ((a.level === 'in' || a.level === 'strong') && a.top && loss >= 8) return { kind: 'overreach', value: a.top, a, b };
+  if (b.top && b.fit > a.fit && (b.level === 'strong' || (b.level === 'in' && b.fit - a.fit >= (a.q[1] - a.q[0])))) return { kind: 'missed-own', value: b.top, a, b };
+  return null;
+}
+// Over a game: the moves that were clearly the player's style (its top tenth, expressing one of its main values)
+// and held up (sound), and their kind of moves that did not (overreaches). The first eight moves are left out:
+// developing pieces fits almost every style.
+function styleMarkers(g, layerId) {
+  const me = g.meta.userColor, sound = [], over = [];
+  for (const r of g.recs) {
+    if (r.side !== me || r.forced || !r.uci || r.fullmove <= 8) continue;
+    const f = styleFit(r.fen, r.uci, layerId); if (!f || !f.top || (f.level !== 'in' && f.level !== 'strong')) continue;
+    if (r.loss <= 3 && f.level === 'strong') sound.push({ r, f }); else if (r.loss >= 8) over.push({ r, f });
+  }
+  return { sound, over };
+}
+
 /* ---- chess words in plain language ---- */
 const GLOSSARY = {
   counterplay: 'Your own threats while the opponent is busy with their plan: things they have to answer, so they can\'t just carry on. Being worse with counterplay is much better than being worse without it.',
@@ -540,7 +647,7 @@ function explainTerm(word) { const k = GLOSS_ALIAS[word] || word; return GLOSSAR
    plus the coach's own reveal ('try' first or 'show' first), question and closing activity (coaches.js LESSONS). */
 function lensFor(P, coach) {
   const ax = (P && P.ax) || [0, 0, 0, 0], L = (coach && coach.lesson) || {};
-  return { think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
+  return { layer: P && P.id, think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
 }
 const FAMILY = { retreat: 'time', threat: 'order', later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
 const MEANING = {
@@ -586,16 +693,23 @@ function lessonCard(cmp, lens, intentKey, said) {
   rows.push({ h: 'Your move, ' + cmp.mine.san, p: !known ? plainMine : [problem ? cap(problem.text) + '.' : '', told || sameStory ? '' : cmp.mine.text].filter(Boolean).join(' ') || plainMine });
   const bStory = !answer && !sameStory && cmp.better.text && !/^Their best answer/.test(cmp.better.text) ? (cmp.better.story && cmp.better.story.net < 0 ? 'Even the best move costs something here: ' + lc(cmp.better.text) : cmp.better.text) : '';
   rows.push({ h: 'Better, ' + cmp.better.san, p: !known ? plainBetter : [answer ? cap(answer.text) + '.' : '', how ? cap(how.text) + '.' : '', bStory].filter(Boolean).join(' ') || plainBetter });
+  // what this moment means for their own style (the better move is the coach's own pick, see review.js styleBest)
+  const lossWp = C.winPct(cmp.better.cp, null) - C.winPct(cmp.mine.cp, null);
+  const tag = lens.layer ? styleTag(cmp.fen, cmp.mine.uci, cmp.better.uci, lens.layer, lossWp) : null;
+  if (tag && tag.kind === 'overreach') rows.push({ h: 'Your style', p: 'This was your kind of move, ' + VALUE[tag.value] + ', and that instinct is yours to keep. Here it did not hold; the habit below is how you make it work.' });
+  if (tag && tag.kind === 'missed-own') rows.push({ h: 'Your style', p: 'This position was asking for your kind of move: ' + cmp.better.san + ', ' + VALUE[tag.value] + '. That is how your style wins games.' });
   if (!known) rows.push({ h: 'Honestly', p: 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
   if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) && (fam !== 'time' || (problem && problem.opening)) ? ' ' + MEANING[fam][lens.lead] : '') });
   if (cmp.triggers && cmp.triggers.say && ['tactic', 'careful', 'simple'].includes(cmp.triggers.verdict) && fam !== 'order') rows.push({ h: 'Tactic or keep it simple?', p: cmp.triggers.say });
   if (known) {
     const cue = CUE[cmp.key] || CUE.loss;
     rows.push({ h: lens.think === 'line' ? 'What to calculate' : 'What to notice', p: cue[lens.think] });
-    rows.push({ h: 'The habit', p: cmp.habit[lens.think] });
   }
-  return { rows, family: fam, known, close: lens.close, ask: lens.ask, tryPrompt: (lens.tryPrompt || '').replace('{mine}', cmp.mine.san), reveal: lens.reveal };
+  // the cure in the style's own terms (falls back to the general habit)
+  const habit = (lens.layer && cureFor(lens.layer, known ? cmp.key : 'position')) || (known ? cmp.habit[lens.think] : null);
+  if (habit) rows.push({ h: 'The habit', p: habit });
+  return { rows, habit, styleTag: tag ? { kind: tag.kind, value: tag.value } : null, family: fam, known, close: lens.close, ask: lens.ask, tryPrompt: (lens.tryPrompt || '').replace('{mine}', cmp.mine.san), reveal: lens.reveal };
 }
 
-Object.assign(C, { lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
+Object.assign(C, { STYLE_Q, VALUE, CURE, styleValues, styleFit, cureFor, styleTag, styleMarkers, lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
 })(typeof window !== 'undefined' ? window : globalThis);

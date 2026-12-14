@@ -6184,6 +6184,113 @@ function judgeIntent(key, cmp, tone) {
   }
 }
 
+/* ---- what each style values, and what that changes in the coaching ----
+   A style's values are its layer's weights over the move intents (attack, initiative, risk, prophylaxis,
+   structure, space, activity, simplify, safety, tension). A move's fit to a style is those weights applied to the
+   move's intents; because fit is heavy-tailed and scaled differently per style, a move is "in style" when it is in
+   that style's top quarter (STYLE_Q: 25th/75th/90th percentile of fit over 2,273 moves: the candidates of 62
+   test positions and every move of 25 games around 900). The facts never change with style; what changes is
+   which moments are worth a lesson, the cure for a mistake, and what counts as playing well. */
+const STYLE_Q = { anaconda: [-0.83, 1.40, 3.34], artist: [-0.64, 1.27, 3.07], assassin: [-0.71, 1.27, 3.77], caveman: [-0.87, 1.70, 3.41], grappler: [-0.45, 1.02, 4.25], inventor: [-0.65, 1.44, 3.78], jester: [-0.66, 1.02, 2.44], machine: [-0.72, 1.61, 4.29], madscientist: [-0.58, 0.69, 2.20], magician: [-0.59, 1.33, 3.93], mastermind: [-0.60, 1.23, 4.01], professor: [-0.72, 1.35, 3.14], romantic: [-0.77, 1.28, 2.88], swindler: [-0.64, 1.52, 4.35], technician: [-0.73, 1.50, 3.82], wildcard: [-0.58, 1.19, 3.60] };
+const VALUE = { attack: 'going for their king', initiative: 'keeping the initiative', risk: 'taking a calculated risk', prophylaxis: 'stopping their idea first', structure: 'improving your pawn structure', space: 'gaining space', activity: 'making a piece more active', simplify: 'trading into a position you control', safety: 'keeping everything protected', tension: 'keeping the tension' };
+// what a style values most: its largest weight (the cures are written for these)
+function styleValues(layerId) { const L = C.layerFor && C.layerFor(layerId); return L ? Object.entries(L.w).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([d]) => d) : []; }
+function styleFit(fen, uci, layerId, F0) {
+  const L = C.layerFor && C.layerFor(layerId); if (!L || !uci) return null;
+  const it = C.intents(fen, uci, F0 || C.features(fen)); if (!it) return null;
+  // top: which of the style's three main values the move expresses most (none if it expresses none of them)
+  const z = C.zIntent(it.x), main = styleValues(layerId).slice(0, 3); let fit = 0, top = null, topV = 0;
+  for (const d of C.DIMS) { const v = (L.w[d] || 0) * z[d]; fit += v; if (main.includes(d) && v > topV) { topV = v; top = d; } }
+  const q = STYLE_Q[layerId] || [-0.7, 1.3, 3.5];
+  return { fit, top, level: fit >= q[2] ? 'strong' : fit >= q[1] ? 'in' : fit <= q[0] ? 'against' : 'neutral', q };
+}
+// The cure for a mistake, in the style's own terms: how a player who values X stops this kind of mistake while
+// staying true to X. By the style's main value and the mistake's family (FAMILY).
+const CURE = {
+  initiative: {
+    danger: 'Keep the initiative, but pay for it with time, not material: before each forcing move, check what it leaves loose. The move that keeps the pressure and leaves nothing hanging is the one you want.',
+    order: 'Your strength is making them react. Play the move that forces a reply first and the improving move second, and they never get a free move.',
+    time: 'A retreat hands the initiative back. If nothing is attacking the piece, find the move that makes them answer you instead.',
+    position: 'When nothing forcing works yet, prepare it: the move that brings one more piece toward the action keeps your initiative alive for the next move.',
+    chance: 'Pressure wins material too: when they leave something loose, take it first and keep pressing after.',
+    check: 'Out of check, pick the answer that lets you hit back next move, not the one that only survives.',
+    king: 'Your pressure needs a safe base: one move for your king now buys you ten moves of initiative later.' },
+  attack: {
+    danger: 'Attack with everything defended: before you go forward, count what you leave behind. A loose piece is where their counterattack starts.',
+    order: 'Bring the pieces first, then strike: an attack with one more attacker than they have defenders works, one short fails.',
+    time: 'Every move backwards is a move off the attack. If nothing hits the piece, use the move to bring another attacker.',
+    position: 'No attack yet? Point your pieces at their king now: attacks are won in the moves before they start.',
+    chance: 'Material wins attacks too: take what is free first, then go for the king with more pieces than they have.',
+    check: 'Out of check, choose the answer that keeps your attackers where they are.',
+    king: 'Attackers forget their own king. Before you push forward, check that one check of theirs does not stop everything.' },
+  activity: {
+    danger: 'An active piece is only worth it if it is safe: before you put a piece on a strong square, check who can take it there.',
+    order: 'Activate in the right order: first the move that improves a piece and gains time, then the rest.',
+    time: 'Your pieces want to be active. Pulling back a piece nothing attacks makes it passive for nothing: improve your worst piece instead.',
+    position: 'Find your worst piece and give it a job: that is usually the move here.',
+    chance: 'Active pieces create chances; take them. When their piece is loose, the active move is often simply the capture.',
+    check: 'Out of check, pick the answer that keeps your pieces active, not the one that buries them.',
+    king: 'Let your pieces be active, not your king: keep it safe while the pieces do the work.' },
+  prophylaxis: {
+    danger: 'Your question, "what do they want?", covers this one: ask it before every move, starting with "what can they take next?"',
+    order: 'Prevent first, then play your idea, except when your idea forces them to react: then it comes first.',
+    time: 'A retreat is good prophylaxis only when it stops something. If it stops nothing, it is a lost move: check what their next move would be.',
+    position: 'Ask what they want to do here, and play the move that stops it while improving a piece.',
+    chance: 'Prevention is not only defence: when their last move left something loose, the best prevention is taking it.',
+    check: 'Out of check, choose the answer that leaves them the fewest good follow-ups.',
+    king: 'You see their plans early: their attack on your king is the first plan to look for.' },
+  safety: {
+    danger: 'Your safety instinct is right, so make it complete: every move, check that every piece is protected or untouchable, not only the one you moved.',
+    order: 'Safe moves can still lose time: of two safe moves, the one that forces a reply comes first.',
+    time: 'Safety is not retreating: if nothing attacks the piece, it is already safe where it stands.',
+    position: 'When everything is safe, the next step is improvement: find the safe move that makes a piece better.',
+    chance: 'Taking free material is the safest move there is: check every move what they left unprotected.',
+    check: 'Out of check, the safest answer is usually the one that also covers your loose pieces.',
+    king: 'King safety is your strength: a few moves of preparation keep it that way.' },
+  structure: {
+    danger: 'A good structure means nothing if a piece falls: before improving your pawns, check what their pieces can take.',
+    order: 'Structure is long-term and tempo is now: make the forcing move first, then fix the pawns.',
+    time: 'Your pieces belong on the squares your pawns support: a retreat with no threat wastes the move that would put one there.',
+    position: 'Look at the pawns: the move that fixes a weakness of theirs or removes one of yours is usually it.',
+    chance: 'Take what they hang: a clean extra pawn is the best structure there is.',
+    check: 'Out of check, choose the answer that does not wreck your pawns.',
+    king: 'Keep the pawns in front of your king where they are: every push there is a weakness you cannot take back.' },
+  risk: {
+    danger: 'Risk is your weapon when it is counted: before a sharp move, check what it leaves loose. Calculated risk, not loose pieces.',
+    order: 'Complications work best when they have to find only moves: make the forcing move first.',
+    time: 'A retreat with no threat is the opposite of your game: keep the tension and make them decide.',
+    position: 'If nothing sharp works yet, keep the tension and improve a piece: your chance comes when they release it.',
+    chance: 'Even in a fight, take what is free first.',
+    check: 'Out of check, pick the answer that keeps the position hard for them, not for you.',
+    king: 'Take risks anywhere except around your king: keep that part solid.' }
+};
+function cureFor(layerId, kind) {
+  const fam = FAMILY[kind] || 'danger';
+  for (const d of styleValues(layerId)) if (CURE[d] && CURE[d][fam]) return CURE[d][fam];
+  return null;
+}
+// What this moment means for the player's own style: a move of their kind that did not hold (an overreach), or
+// their kind of move missed (the position asked for it and they played something else).
+function styleTag(fen, mineUci, betterUci, layerId, loss) {
+  const F0 = C.features(fen), a = styleFit(fen, mineUci, layerId, F0), b = styleFit(fen, betterUci, layerId, F0);
+  if (!a || !b) return null;
+  if ((a.level === 'in' || a.level === 'strong') && a.top && loss >= 8) return { kind: 'overreach', value: a.top, a, b };
+  if (b.top && b.fit > a.fit && (b.level === 'strong' || (b.level === 'in' && b.fit - a.fit >= (a.q[1] - a.q[0])))) return { kind: 'missed-own', value: b.top, a, b };
+  return null;
+}
+// Over a game: the moves that were clearly the player's style (its top tenth, expressing one of its main values)
+// and held up (sound), and their kind of moves that did not (overreaches). The first eight moves are left out:
+// developing pieces fits almost every style.
+function styleMarkers(g, layerId) {
+  const me = g.meta.userColor, sound = [], over = [];
+  for (const r of g.recs) {
+    if (r.side !== me || r.forced || !r.uci || r.fullmove <= 8) continue;
+    const f = styleFit(r.fen, r.uci, layerId); if (!f || !f.top || (f.level !== 'in' && f.level !== 'strong')) continue;
+    if (r.loss <= 3 && f.level === 'strong') sound.push({ r, f }); else if (r.loss >= 8) over.push({ r, f });
+  }
+  return { sound, over };
+}
+
 /* ---- chess words in plain language ---- */
 const GLOSSARY = {
   counterplay: 'Your own threats while the opponent is busy with their plan: things they have to answer, so they can\'t just carry on. Being worse with counterplay is much better than being worse without it.',
@@ -6228,7 +6335,7 @@ function explainTerm(word) { const k = GLOSS_ALIAS[word] || word; return GLOSSAR
    plus the coach's own reveal ('try' first or 'show' first), question and closing activity (coaches.js LESSONS). */
 function lensFor(P, coach) {
   const ax = (P && P.ax) || [0, 0, 0, 0], L = (coach && coach.lesson) || {};
-  return { think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
+  return { layer: P && P.id, think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
 }
 const FAMILY = { retreat: 'time', threat: 'order', later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
 const MEANING = {
@@ -6274,18 +6381,25 @@ function lessonCard(cmp, lens, intentKey, said) {
   rows.push({ h: 'Your move, ' + cmp.mine.san, p: !known ? plainMine : [problem ? cap(problem.text) + '.' : '', told || sameStory ? '' : cmp.mine.text].filter(Boolean).join(' ') || plainMine });
   const bStory = !answer && !sameStory && cmp.better.text && !/^Their best answer/.test(cmp.better.text) ? (cmp.better.story && cmp.better.story.net < 0 ? 'Even the best move costs something here: ' + lc(cmp.better.text) : cmp.better.text) : '';
   rows.push({ h: 'Better, ' + cmp.better.san, p: !known ? plainBetter : [answer ? cap(answer.text) + '.' : '', how ? cap(how.text) + '.' : '', bStory].filter(Boolean).join(' ') || plainBetter });
+  // what this moment means for their own style (the better move is the coach's own pick, see review.js styleBest)
+  const lossWp = C.winPct(cmp.better.cp, null) - C.winPct(cmp.mine.cp, null);
+  const tag = lens.layer ? styleTag(cmp.fen, cmp.mine.uci, cmp.better.uci, lens.layer, lossWp) : null;
+  if (tag && tag.kind === 'overreach') rows.push({ h: 'Your style', p: 'This was your kind of move, ' + VALUE[tag.value] + ', and that instinct is yours to keep. Here it did not hold; the habit below is how you make it work.' });
+  if (tag && tag.kind === 'missed-own') rows.push({ h: 'Your style', p: 'This position was asking for your kind of move: ' + cmp.better.san + ', ' + VALUE[tag.value] + '. That is how your style wins games.' });
   if (!known) rows.push({ h: 'Honestly', p: 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
   if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) && (fam !== 'time' || (problem && problem.opening)) ? ' ' + MEANING[fam][lens.lead] : '') });
   if (cmp.triggers && cmp.triggers.say && ['tactic', 'careful', 'simple'].includes(cmp.triggers.verdict) && fam !== 'order') rows.push({ h: 'Tactic or keep it simple?', p: cmp.triggers.say });
   if (known) {
     const cue = CUE[cmp.key] || CUE.loss;
     rows.push({ h: lens.think === 'line' ? 'What to calculate' : 'What to notice', p: cue[lens.think] });
-    rows.push({ h: 'The habit', p: cmp.habit[lens.think] });
   }
-  return { rows, family: fam, known, close: lens.close, ask: lens.ask, tryPrompt: (lens.tryPrompt || '').replace('{mine}', cmp.mine.san), reveal: lens.reveal };
+  // the cure in the style's own terms (falls back to the general habit)
+  const habit = (lens.layer && cureFor(lens.layer, known ? cmp.key : 'position')) || (known ? cmp.habit[lens.think] : null);
+  if (habit) rows.push({ h: 'The habit', p: habit });
+  return { rows, habit, styleTag: tag ? { kind: tag.kind, value: tag.value } : null, family: fam, known, close: lens.close, ask: lens.ask, tryPrompt: (lens.tryPrompt || '').replace('{mine}', cmp.mine.san), reveal: lens.reveal };
 }
 
-Object.assign(C, { lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
+Object.assign(C, { STYLE_Q, VALUE, CURE, styleValues, styleFit, cureFor, styleTag, styleMarkers, lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
@@ -7159,7 +7273,7 @@ async function openTest() {
 }
 
 /* ---------------- master pack & lessons ---------------- */
-let PACK = null, LESSONS = null;
+let PACK = null, LESSONS = null, PENDING_LESSON = null; // PENDING_LESSON: a lesson to open when Train shows (set from the coach)
 async function loadPack() {
   if (PACK) return PACK;
   try { const r = await fetch('pack.json'); PACK = r.ok ? await r.json() : []; } catch (e) { PACK = []; }
@@ -7237,6 +7351,7 @@ async function renderTrain() {
   body.innerHTML = h;
   body.querySelectorAll('.lesson .board').forEach(el => { const b = Board(el, { coords: false }); const f = el.dataset.fen; b.set(f, { orient: f.split(' ')[1] }); });
   body.querySelectorAll('.lesson').forEach(el => el.onclick = () => openLesson(LESSONS[+el.dataset.l], 0));
+  if (PENDING_LESSON) { const L = LESSONS.find(l => l.id.startsWith(PENDING_LESSON)); PENDING_LESSON = null; if (L) openLesson(L, 0); }
 }
 
 /* ---------------- overlay ---------------- */
@@ -8154,6 +8269,8 @@ function analystBrief(text) {
   if (P) fp('Their row: ' + P.name + ' (' + P.poles.join(', ') + ').');
   if (R.SW.strengths.length) fp('Strengths: ' + R.SW.strengths.slice(0, 3).map(x => x.label + ' (' + fmtSkill(x, x.you) + ' vs ' + fmtSkill(x, x.peer) + ')').join('; ') + '.');
   if (R.SW.weaknesses.length) fp('Weaknesses: ' + R.SW.weaknesses.slice(0, 3).map(x => x.label + ' (' + fmtSkill(x, x.you) + ' vs ' + fmtSkill(x, x.peer) + ')').join('; ') + '.');
+  // what their style values, and how it is going by its own measure (moves of their kind that held, and that went too far)
+  try { const tcx = theCoach(), vals = tcx && tcx.L ? C.styleValues(tcx.L.id).slice(0, 2).map(d => C.VALUE[d]) : [], t = styleTrend(null); if (vals.length) fp('Their style values ' + vals.join(' and ') + (t ? '. Over their last ' + t.n + ' games: about ' + t.sound.toFixed(1) + ' moves a game of their kind that held up, ' + t.over.toFixed(1) + ' that went too far' : '') + '.'); } catch (e) { }
   if (R.CA && R.CA.list.length) fp('Why their mistakes happen (vs peers): ' + R.CA.list.slice(0, 3).map(x => x.title + ': ' + x.ev).join(' | '));
   // recent form
   const recent = R.list.slice().sort((a, b) => (b.meta.endTime || 0) - (a.meta.endTime || 0));
@@ -8684,6 +8801,18 @@ function coachMove(fen, lines, elo) {
   const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null });
   return m ? m.uci : lines[0].pv[0];
 }
+// Positions from the games of the two players behind your style (the Train tab's "Think like" decisions: several
+// moves were about equal and they chose theirs). After your first move the coach says what they played.
+function gmStarts() {
+  const L = currentLayer(); if (!L || !L.personality || !PACK) return [];
+  return PACK.filter(p => p.kind === 'style' && L.personality.players.includes(p.star) && p.played)
+    .map(p => ({ fen: p.fen, color: p.fen.split(' ')[1], label: 'A position from ' + C.playerName(p.star) + '\'s games', gm: { name: C.playerName(p.star), played: p.played, playedSan: p.playedSan } }));
+}
+function gmVerdict(gm, fen, u, loss) {
+  if (u === gm.played) return 'That is exactly what ' + gm.name + ' played here. Now let\'s play it out.';
+  const L = currentLayer(), f = L ? C.styleFit(fen, gm.played, L.id) : null;
+  return gm.name + ' played ' + gm.playedSan + ' here' + (f && f.top ? ', ' + C.VALUE[f.top] : '') + '. ' + (loss <= 4 ? 'Yours is about as good, so we play on from yours.' : 'Yours costs a little more; keep ' + gm.playedSan + ' in mind as we play on.');
+}
 // training starts taken from the player's own analysed games
 function trainingStarts() {
   const R = ensureReport(); if (!R) return { mistakes: [], convert: [], defend: [] };
@@ -8751,7 +8880,7 @@ function ownPlanLine(fen, u) {
 async function playStart(opts) {
   const ch = C.load(opts.fen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'); if (!ch) return;
   const you = opts.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : opts.color;
-  PLAY.game = { startFen: ch.fen(), fen: ch.fen(), you, elo: opts.elo, teach: opts.teach, label: opts.label || 'New game', moves: [], fens: [ch.fen()], evals: [], takebacks: 0, hints: 0, hintStep: 0, over: null, talk: coachLine('start', opts.label && opts.label !== 'New game' ? 'From your game: ' + opts.label + '.' : null) };
+  PLAY.game = { gm: opts.gm || null, startFen: ch.fen(), fen: ch.fen(), you, elo: opts.elo, teach: opts.teach, label: opts.label || 'New game', moves: [], fens: [ch.fen()], evals: [], takebacks: 0, hints: 0, hintStep: 0, over: null, talk: coachLine('start', opts.gm ? 'A position from ' + opts.gm.name + '\'s games, where several moves were fine. Play the one you would choose, and I will tell you theirs.' : opts.label && opts.label !== 'New game' ? 'From your game: ' + opts.label + '.' : null) };
   PLAY.on = true; renderPlay();
   await playTurn();
 }
@@ -8814,6 +8943,7 @@ async function playUserMove(u) {
         G.pendingBlunder = { i, before, u, loss, what }; G.talk = coachLine('blunder', what); renderPlay(); return;
       } else if (loss >= 6) G.talk = coachLine('mistake');
       else if (react && Math.random() < 0.5) G.talk = react;
+      if (G.gm && G.moves.length === 1 && loss < 15) G.talk = gmVerdict(G.gm, before, u, loss);
     }
   }
   renderPlay();
@@ -8974,21 +9104,24 @@ function playSetupHTML(c) {
   const opt = (k, arr, label) => arr.length ? '<option value="' + k + '">' + esc(label) + ' (' + arr.length + ')</option>' : '';
   const s = coachState(), pg = (s.playGames || []).slice(-5);
   return '<div class="card" style="margin:10px 0"><h3 style="margin-top:0">Play ' + esc(c.name) + '</h3><p class="note">' + esc(c.name) + ' plays in its own style at the level you set. In teaching mode it stops you after a blunder, gives hints when you ask (an idea, then the piece, then the move), and goes over the game with you afterwards.</p>' +
-    '<div class="row"><label>Start <select id="plFrom"><option value="new">A new game</option>' + opt('mistakes', T.mistakes, 'Your worst mistakes, replayed') + opt('convert', T.convert, 'Wins you didn\'t convert') + opt('defend', T.defend, 'Bad positions to hold') + '</select></label>' +
+    '<div class="row"><label>Start <select id="plFrom"><option value="new">A new game</option>' + opt('mistakes', T.mistakes, 'Your worst mistakes, replayed') + opt('convert', T.convert, 'Wins you didn\'t convert') + opt('defend', T.defend, 'Bad positions to hold') + opt('gm', gmStarts(), gmLabel()) + '</select></label>' +
     '<label>You play <select id="plColor"><option value="w">White</option><option value="b">Black</option><option value="random">Random</option></select></label></div>' +
     '<div class="row"><label>Level <input type="range" id="plElo" min="400" max="2800" step="50" value="' + lvl + '"> <b id="plEloV">' + lvl + '</b></label><label><input type="checkbox" id="plTeach" checked> Teaching mode</label></div>' +
     '<button type="button" class="go" id="plGo">Start</button>' +
     (pg.length ? '<p class="note" style="margin-top:10px">Recent games with ' + esc(c.name) + ': ' + pg.map(g => (g.result === 'win' ? 'won' : g.result === 'draw' ? 'drew' : 'lost') + ' at ' + g.elo + (g.acc != null ? ' (' + g.acc.toFixed(0) + '%)' : '')).join(', ') + '.</p>' : '') + '</div>';
 }
+const gmLabel = () => { const L = currentLayer(); return L && L.personality ? 'Positions from ' + L.personality.players.map(k => C.playerName(k)).join(' and ') + '\'s games' : 'Master positions'; };
 function wirePlaySetup() {
   const el = $('#plElo'); if (!el) return;
+  // the master positions come with the pack, loaded on first use
+  if (!PACK) loadPack().then(() => { const sel = $('#plFrom'), n = gmStarts().length; if (sel && n && !sel.querySelector('option[value="gm"]')) sel.insertAdjacentHTML('beforeend', '<option value="gm">' + esc(gmLabel()) + ' (' + n + ')</option>'); });
   el.oninput = () => { $('#plEloV').textContent = el.value; };
   $('#plGo').onclick = () => {
     const from = $('#plFrom').value, elo = +el.value, teach = $('#plTeach').checked;
     const s = coachState(); s.playLevel = elo; saveCoach(s);
     if (from === 'new') return playStart({ color: $('#plColor').value, elo, teach });
-    const T = trainingStarts()[from]; const p = T[Math.floor(Math.random() * T.length)];
-    playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label });
+    const T = from === 'gm' ? gmStarts() : trainingStarts()[from]; if (!T.length) return; const p = T[Math.floor(Math.random() * T.length)];
+    playStart({ fen: p.fen, color: p.color, elo, teach, label: p.label, gm: p.gm });
   };
 }
 
@@ -9008,10 +9141,39 @@ function wirePlaySetup() {
 const REVIEW = { on: false };
 
 function reviewLens() { const tc = theCoach(); return tc ? C.lensFor(tc.L.personality, tc.c) : C.lensFor(null, null); }
+// Which moments get a lesson: the biggest blunders always (the facts come first), then the ones that matter most
+// for the player's own style: a move of their kind that did not hold (an overreach), or their kind of move missed.
+// Those count 40% more than a plain mistake of the same size, and a missed move of their kind is worth a lesson
+// from a smaller loss (5 instead of 8).
 function reviewMoments(g) {
-  const me = g.meta.userColor;
-  const mine = g.recs.filter(r => r.side === me && !r.forced && r.best && r.uci !== r.best && r.loss >= 8);
-  return mine.sort((a, b) => b.loss - a.loss).slice(0, 4).sort((a, b) => a.i - b.i);
+  const me = g.meta.userColor, tc = theCoach(), lay = tc && tc.L ? tc.L.id : null;
+  const cands = g.recs.filter(r => r.side === me && !r.forced && r.best && r.uci !== r.best && r.loss >= 5).map(r => {
+    const t = lay ? C.styleTag(r.fen, r.uci, r.best, lay, r.loss) : null;
+    return Object.assign({}, r, { styleTag: t ? t.kind : null, pri: r.loss * (t ? 1.4 : 1) });
+  });
+  const big = cands.filter(r => r.loss >= 20).sort((a, b) => b.loss - a.loss).slice(0, 2);
+  const rest = cands.filter(r => !big.includes(r) && (r.loss >= 8 || r.styleTag === 'missed-own')).sort((a, b) => b.pri - a.pri);
+  return big.concat(rest).slice(0, 4).sort((a, b) => a.i - b.i);
+}
+// The player's style over a game: moves that were their kind of chess and held up, and ones that went too far;
+// and the same over their last ten games, so progress is measured in their own terms.
+const STYLE_CACHE = new Map();
+function styleLine(g) {
+  const tc = theCoach(); if (!tc || !tc.L) return null;
+  const lay = tc.L.id, m = C.styleMarkers(g, lay);
+  const ex = m.sound.slice().sort((a, b) => b.f.fit - a.f.fit)[0];
+  let t = ex ? 'Played your way: ' + m.sound.length + ' move' + (m.sound.length > 1 ? 's' : '') + ' that were your kind of chess and held up, like ' + ex.r.fullmove + (ex.r.side === 'b' ? '...' : '. ') + ex.r.san + ' (' + C.VALUE[ex.f.top] + ').' : 'Your style barely showed: no move of yours both fit it and held up.';
+  if (m.over.length) t += ' ' + m.over.length + ' went too far: your kind of move, but it did not hold.';
+  STYLE_CACHE.set(lay + '|' + g.key, { s: m.sound.length, o: m.over.length });
+  return t;
+}
+function styleTrend(skipKey) {
+  const tc = theCoach(); if (!tc || !tc.L) return null;
+  const lay = tc.L.id, gs = reviewGames().filter(x => x.key !== skipKey && !(x.meta && x.meta.training)).slice(0, 10);
+  if (gs.length < 3) return null;
+  let s = 0, o = 0;
+  for (const x of gs) { const k = lay + '|' + x.key; let v = STYLE_CACHE.get(k); if (!v) { const m = C.styleMarkers(x, lay); v = { s: m.sound.length, o: m.over.length }; STYLE_CACHE.set(k, v); } s += v.s; o += v.o; }
+  return { n: gs.length, sound: s / gs.length, over: o / gs.length };
 }
 function sideAcc(g, side) { const a = g.recs.filter(r => r.side === side).map(r => r.acc); return a.length ? C.gameAcc(a) : null; }
 // what went well, honestly: only things that are true, and the bad news said plainly when there is little good
@@ -9119,15 +9281,17 @@ function renderReview() {
   let h = '<div class="wrap">' + head;
   const step = REVIEW.step;
   if (step === 'summary') {
-    const ww = wentWell(g), n = REVIEW.moments.length, end = resignNote(g);
+    const ww = wentWell(g), n = REVIEW.moments.length, end = resignNote(g), sty = styleLine(g);
     h += '<div class="card"><h3 style="margin-top:0">What went well</h3>' + (ww.length ? '<ul>' + ww.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<p>Honestly, not much went right in this one. That makes it a good game to learn from.</p>') +
+      (sty ? '<h3>Your style</h3><p>' + esc(sty) + ' <span id="rvTrend"></span></p>' : '') +
       (end ? '<h3>How it ended</h3><p>' + esc(end.text) + '</p>' + (end.playOn ? '<div class="row"><button type="button" class="go" id="rvPlayOn">Play on from there vs ' + esc(c.name) + '</button></div>' : '') : '') +
       '<p>' + (n ? n + ' moment' + (n > 1 ? 's' : '') + ' cost you the most. We\'ll take them one at a time.' : g.meta.resigned ? 'No single move cost you much before that.' : g.meta.result === 'loss' ? 'No single move cost you much: this one slipped away a little at a time.' : 'No big mistakes in this game: nothing cost you more than a little.') + '</p>' +
       (n ? '<button type="button" class="go" id="rvNext">Start with move ' + REVIEW.moments[0].fullmove + '</button>' : '') + '</div>';
   } else if (step === 'end') {
-    const hs = [...new Set(REVIEW.habits)];
+    const hs = [...new Set(REVIEW.habits)], tcL = theCoach(), gms = tcL && tcL.L && tcL.L.personality ? tcL.L.personality.players.map(k => C.playerName(k)).join(' and ') : '';
     h += '<div class="card"><h3 style="margin-top:0">From this game</h3>' + (hs.length ? '<p>The habits that would have caught these moments:</p><ul>' + hs.map((x, i) => '<li>' + esc(x) + ' <button type="button" class="alt chip" data-hw="' + i + '">Work on this</button></li>').join('') + '</ul><p class="note">Pick one if you like. ' + esc(c.name) + ' will ask how it went after a few games. No pressure if you don\'t.</p>' : '') +
-      '<div class="row"><button type="button" class="go" id="rvTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="rvExit2">Done</button></div></div>';
+      (gms ? '<p>To practise your own way of playing: decisions from the games of ' + esc(gms) + ', the players behind your style, where several moves were fine and they picked theirs.</p>' : '') +
+      '<div class="row"><button type="button" class="go" id="rvTalk">Talk it over with ' + esc(c.name) + '</button>' + (gms ? '<button type="button" class="alt" id="rvPractice">Practise like ' + esc(gms) + '</button>' : '') + '<button type="button" class="alt" id="rvExit2">Done</button></div></div>';
   } else {
     const m = RM(), cmp = REVIEW.cmp[m.i];
     h += '<div class="note" style="margin-top:8px">Moment ' + (REVIEW.k + 1) + ' of ' + REVIEW.moments.length + ' · move ' + m.fullmove + '</div>';
@@ -9167,6 +9331,8 @@ function renderReview() {
   const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
   on('rvExit', reviewExit); on('rvExit2', reviewExit);
   on('rvNext', reviewNext);
+  const tr = $('#rvTrend'); if (tr) setTimeout(() => { const t = styleTrend(g.key); const el = $('#rvTrend'); if (el && t) el.textContent = 'Over your last ' + t.n + ' games: about ' + t.sound.toFixed(1) + ' a game that held, ' + t.over.toFixed(1) + ' that went too far.'; }, 30);
+  on('rvPractice', () => { PENDING_LESSON = 'think_'; REVIEW.on = false; location.hash = 'train'; });
   body.querySelectorAll('[data-in]').forEach(el => el.onclick = () => reviewIntent(el.dataset.in, el.textContent));
   on('rvSayGo', () => { const t = $('#rvSay').value.trim(); if (t) reviewIntent(intentFromText(t), t); });
   on('rvSkip', () => reviewIntent(null, ''));
@@ -9199,7 +9365,7 @@ async function reviewReveal() {
   const m = RM();
   try { await momentCompare(m); } catch (e) { REVIEW.tryMsg = 'Stockfish could not finish this one (' + e.message + '). Try again in a moment.'; }
   const cmp = REVIEW.cmp[m.i];
-  if (cmp) { const lens = reviewLens(); REVIEW.habits.push(cmp.habit[lens.think]); }
+  if (cmp) { const card = C.lessonCard(cmp, reviewLens()); if (card && card.habit) REVIEW.habits.push(card.habit); }
   if (REVIEW.on && RM() === m) renderReview();
 }
 // their attempt at the better move: checked by the engine, judged against the best
@@ -9239,6 +9405,7 @@ function reviewTalk(text) {
   const m = REVIEW.step === 'reveal' ? RM() : null, cmp = m ? REVIEW.cmp[m.i] : null, g = REVIEW.g;
   const facts = [g.meta.training ? 'You are going through the training game they just played against you, which ' + (g.meta.resigned ? 'they resigned at move ' + g.meta.endMove : g.meta.result === 'win' ? 'they won' : g.meta.result === 'draw' ? 'was drawn' : 'they lost') + '. You were their opponent in it.' : 'You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
   const end = resignNote(g); if (end) facts.push('How it ended: ' + end.text);
+  const sl = styleLine(g); if (sl) facts.push('Their style in this game: ' + sl);
   if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
   else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
   COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: bestOf(m), c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, bestOf(m)) + ' (green).' } : null };
@@ -9260,7 +9427,7 @@ function reviewEntryHTML(c) {
 }
 function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText, PLAY };
 
 init();
 }

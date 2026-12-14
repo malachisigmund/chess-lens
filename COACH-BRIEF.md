@@ -108,6 +108,10 @@ chess together, disagree, and want the argument settled with a reason.
     the Director's). Over the board a coach plays at the rating set, and its style decides which move of that
     quality it plays, mistakes included. The facts never bend: a move that loses something is a mistake in every
     style.
+15. **A coach teaches its own values.** Which moments it picks, the cure it prescribes and what it praises all come
+    from the style: an attacker learns to make attacks work ("bring the pieces first, then strike"), not to stop
+    attacking. The same retreat is "handing back the initiative" to a Magician and "a lost move unless it stops
+    something" to a Mastermind. Big blunders are reviewed in every style.
 
 ## Where each point lives in the code
 

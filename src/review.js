@@ -14,10 +14,39 @@
 const REVIEW = { on: false };
 
 function reviewLens() { const tc = theCoach(); return tc ? C.lensFor(tc.L.personality, tc.c) : C.lensFor(null, null); }
+// Which moments get a lesson: the biggest blunders always (the facts come first), then the ones that matter most
+// for the player's own style: a move of their kind that did not hold (an overreach), or their kind of move missed.
+// Those count 40% more than a plain mistake of the same size, and a missed move of their kind is worth a lesson
+// from a smaller loss (5 instead of 8).
 function reviewMoments(g) {
-  const me = g.meta.userColor;
-  const mine = g.recs.filter(r => r.side === me && !r.forced && r.best && r.uci !== r.best && r.loss >= 8);
-  return mine.sort((a, b) => b.loss - a.loss).slice(0, 4).sort((a, b) => a.i - b.i);
+  const me = g.meta.userColor, tc = theCoach(), lay = tc && tc.L ? tc.L.id : null;
+  const cands = g.recs.filter(r => r.side === me && !r.forced && r.best && r.uci !== r.best && r.loss >= 5).map(r => {
+    const t = lay ? C.styleTag(r.fen, r.uci, r.best, lay, r.loss) : null;
+    return Object.assign({}, r, { styleTag: t ? t.kind : null, pri: r.loss * (t ? 1.4 : 1) });
+  });
+  const big = cands.filter(r => r.loss >= 20).sort((a, b) => b.loss - a.loss).slice(0, 2);
+  const rest = cands.filter(r => !big.includes(r) && (r.loss >= 8 || r.styleTag === 'missed-own')).sort((a, b) => b.pri - a.pri);
+  return big.concat(rest).slice(0, 4).sort((a, b) => a.i - b.i);
+}
+// The player's style over a game: moves that were their kind of chess and held up, and ones that went too far;
+// and the same over their last ten games, so progress is measured in their own terms.
+const STYLE_CACHE = new Map();
+function styleLine(g) {
+  const tc = theCoach(); if (!tc || !tc.L) return null;
+  const lay = tc.L.id, m = C.styleMarkers(g, lay);
+  const ex = m.sound.slice().sort((a, b) => b.f.fit - a.f.fit)[0];
+  let t = ex ? 'Played your way: ' + m.sound.length + ' move' + (m.sound.length > 1 ? 's' : '') + ' that were your kind of chess and held up, like ' + ex.r.fullmove + (ex.r.side === 'b' ? '...' : '. ') + ex.r.san + ' (' + C.VALUE[ex.f.top] + ').' : 'Your style barely showed: no move of yours both fit it and held up.';
+  if (m.over.length) t += ' ' + m.over.length + ' went too far: your kind of move, but it did not hold.';
+  STYLE_CACHE.set(lay + '|' + g.key, { s: m.sound.length, o: m.over.length });
+  return t;
+}
+function styleTrend(skipKey) {
+  const tc = theCoach(); if (!tc || !tc.L) return null;
+  const lay = tc.L.id, gs = reviewGames().filter(x => x.key !== skipKey && !(x.meta && x.meta.training)).slice(0, 10);
+  if (gs.length < 3) return null;
+  let s = 0, o = 0;
+  for (const x of gs) { const k = lay + '|' + x.key; let v = STYLE_CACHE.get(k); if (!v) { const m = C.styleMarkers(x, lay); v = { s: m.sound.length, o: m.over.length }; STYLE_CACHE.set(k, v); } s += v.s; o += v.o; }
+  return { n: gs.length, sound: s / gs.length, over: o / gs.length };
 }
 function sideAcc(g, side) { const a = g.recs.filter(r => r.side === side).map(r => r.acc); return a.length ? C.gameAcc(a) : null; }
 // what went well, honestly: only things that are true, and the bad news said plainly when there is little good
@@ -125,15 +154,17 @@ function renderReview() {
   let h = '<div class="wrap">' + head;
   const step = REVIEW.step;
   if (step === 'summary') {
-    const ww = wentWell(g), n = REVIEW.moments.length, end = resignNote(g);
+    const ww = wentWell(g), n = REVIEW.moments.length, end = resignNote(g), sty = styleLine(g);
     h += '<div class="card"><h3 style="margin-top:0">What went well</h3>' + (ww.length ? '<ul>' + ww.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<p>Honestly, not much went right in this one. That makes it a good game to learn from.</p>') +
+      (sty ? '<h3>Your style</h3><p>' + esc(sty) + ' <span id="rvTrend"></span></p>' : '') +
       (end ? '<h3>How it ended</h3><p>' + esc(end.text) + '</p>' + (end.playOn ? '<div class="row"><button type="button" class="go" id="rvPlayOn">Play on from there vs ' + esc(c.name) + '</button></div>' : '') : '') +
       '<p>' + (n ? n + ' moment' + (n > 1 ? 's' : '') + ' cost you the most. We\'ll take them one at a time.' : g.meta.resigned ? 'No single move cost you much before that.' : g.meta.result === 'loss' ? 'No single move cost you much: this one slipped away a little at a time.' : 'No big mistakes in this game: nothing cost you more than a little.') + '</p>' +
       (n ? '<button type="button" class="go" id="rvNext">Start with move ' + REVIEW.moments[0].fullmove + '</button>' : '') + '</div>';
   } else if (step === 'end') {
-    const hs = [...new Set(REVIEW.habits)];
+    const hs = [...new Set(REVIEW.habits)], tcL = theCoach(), gms = tcL && tcL.L && tcL.L.personality ? tcL.L.personality.players.map(k => C.playerName(k)).join(' and ') : '';
     h += '<div class="card"><h3 style="margin-top:0">From this game</h3>' + (hs.length ? '<p>The habits that would have caught these moments:</p><ul>' + hs.map((x, i) => '<li>' + esc(x) + ' <button type="button" class="alt chip" data-hw="' + i + '">Work on this</button></li>').join('') + '</ul><p class="note">Pick one if you like. ' + esc(c.name) + ' will ask how it went after a few games. No pressure if you don\'t.</p>' : '') +
-      '<div class="row"><button type="button" class="go" id="rvTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="rvExit2">Done</button></div></div>';
+      (gms ? '<p>To practise your own way of playing: decisions from the games of ' + esc(gms) + ', the players behind your style, where several moves were fine and they picked theirs.</p>' : '') +
+      '<div class="row"><button type="button" class="go" id="rvTalk">Talk it over with ' + esc(c.name) + '</button>' + (gms ? '<button type="button" class="alt" id="rvPractice">Practise like ' + esc(gms) + '</button>' : '') + '<button type="button" class="alt" id="rvExit2">Done</button></div></div>';
   } else {
     const m = RM(), cmp = REVIEW.cmp[m.i];
     h += '<div class="note" style="margin-top:8px">Moment ' + (REVIEW.k + 1) + ' of ' + REVIEW.moments.length + ' · move ' + m.fullmove + '</div>';
@@ -173,6 +204,8 @@ function renderReview() {
   const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
   on('rvExit', reviewExit); on('rvExit2', reviewExit);
   on('rvNext', reviewNext);
+  const tr = $('#rvTrend'); if (tr) setTimeout(() => { const t = styleTrend(g.key); const el = $('#rvTrend'); if (el && t) el.textContent = 'Over your last ' + t.n + ' games: about ' + t.sound.toFixed(1) + ' a game that held, ' + t.over.toFixed(1) + ' that went too far.'; }, 30);
+  on('rvPractice', () => { PENDING_LESSON = 'think_'; REVIEW.on = false; location.hash = 'train'; });
   body.querySelectorAll('[data-in]').forEach(el => el.onclick = () => reviewIntent(el.dataset.in, el.textContent));
   on('rvSayGo', () => { const t = $('#rvSay').value.trim(); if (t) reviewIntent(intentFromText(t), t); });
   on('rvSkip', () => reviewIntent(null, ''));
@@ -205,7 +238,7 @@ async function reviewReveal() {
   const m = RM();
   try { await momentCompare(m); } catch (e) { REVIEW.tryMsg = 'Stockfish could not finish this one (' + e.message + '). Try again in a moment.'; }
   const cmp = REVIEW.cmp[m.i];
-  if (cmp) { const lens = reviewLens(); REVIEW.habits.push(cmp.habit[lens.think]); }
+  if (cmp) { const card = C.lessonCard(cmp, reviewLens()); if (card && card.habit) REVIEW.habits.push(card.habit); }
   if (REVIEW.on && RM() === m) renderReview();
 }
 // their attempt at the better move: checked by the engine, judged against the best
@@ -245,6 +278,7 @@ function reviewTalk(text) {
   const m = REVIEW.step === 'reveal' ? RM() : null, cmp = m ? REVIEW.cmp[m.i] : null, g = REVIEW.g;
   const facts = [g.meta.training ? 'You are going through the training game they just played against you, which ' + (g.meta.resigned ? 'they resigned at move ' + g.meta.endMove : g.meta.result === 'win' ? 'they won' : g.meta.result === 'draw' ? 'was drawn' : 'they lost') + '. You were their opponent in it.' : 'You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
   const end = resignNote(g); if (end) facts.push('How it ended: ' + end.text);
+  const sl = styleLine(g); if (sl) facts.push('Their style in this game: ' + sl);
   if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
   else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
   COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: bestOf(m), c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, bestOf(m)) + ' (green).' } : null };
@@ -266,4 +300,4 @@ function reviewEntryHTML(c) {
 }
 function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText, PLAY };

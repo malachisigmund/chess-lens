@@ -553,6 +553,8 @@ function analystBrief(text) {
   if (P) fp('Their row: ' + P.name + ' (' + P.poles.join(', ') + ').');
   if (R.SW.strengths.length) fp('Strengths: ' + R.SW.strengths.slice(0, 3).map(x => x.label + ' (' + fmtSkill(x, x.you) + ' vs ' + fmtSkill(x, x.peer) + ')').join('; ') + '.');
   if (R.SW.weaknesses.length) fp('Weaknesses: ' + R.SW.weaknesses.slice(0, 3).map(x => x.label + ' (' + fmtSkill(x, x.you) + ' vs ' + fmtSkill(x, x.peer) + ')').join('; ') + '.');
+  // what their style values, and how it is going by its own measure (moves of their kind that held, and that went too far)
+  try { const tcx = theCoach(), vals = tcx && tcx.L ? C.styleValues(tcx.L.id).slice(0, 2).map(d => C.VALUE[d]) : [], t = styleTrend(null); if (vals.length) fp('Their style values ' + vals.join(' and ') + (t ? '. Over their last ' + t.n + ' games: about ' + t.sound.toFixed(1) + ' moves a game of their kind that held up, ' + t.over.toFixed(1) + ' that went too far' : '') + '.'); } catch (e) { }
   if (R.CA && R.CA.list.length) fp('Why their mistakes happen (vs peers): ' + R.CA.list.slice(0, 3).map(x => x.title + ': ' + x.ev).join(' | '));
   // recent form
   const recent = R.list.slice().sort((a, b) => (b.meta.endTime || 0) - (a.meta.endTime || 0));
