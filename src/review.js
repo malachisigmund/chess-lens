@@ -45,7 +45,7 @@ function reviewStart(key) {
 }
 // also used for a game just played against the coach (play.js builds the same shape: meta + graded moves)
 function reviewStartGame(g) {
-  Object.assign(REVIEW, { on: true, g, key: g.key, moments: reviewMoments(g), k: -1, step: 'summary', intent: null, said: '', cmp: {}, tries: 0, tryMsg: '', view: null, habits: [] });
+  Object.assign(REVIEW, { on: true, g, key: g.key, moments: reviewMoments(g), k: -1, step: 'summary', intent: null, said: '', cmp: {}, best: {}, tries: 0, tryMsg: '', view: null, habits: [] });
   renderReview();
 }
 function reviewExit() { REVIEW.on = false; renderCoach(); }
@@ -77,9 +77,20 @@ async function afterMove(fen, uci, depth) {
   const l = r.lines[0] || { cp: 0, mate: null, pv: [] };
   return { uci, pv: l.pv || [], cp: l.mate != null ? (l.mate > 0 ? -10000 : 10000) : -l.cp, mate: l.mate != null ? -l.mate : null };
 }
+// The better move your coach shows is its own: among the moves about as good as the engine's top one, the one its
+// style values most (layerPick, as on the Style tab). To the coach that IS the best move, and it says so; how it
+// compares with the engine's single top choice is the Director's business, not the coach's. Never a move that
+// gives anything away: layerPick only chooses inside the style's tolerance, and never crosses from winning to losing.
+async function styleBest(m) {
+  if (REVIEW.best[m.i]) return REVIEW.best[m.i];
+  let u = m.best;
+  try { const tc = theCoach(), r = await Engine.analyse(m.fen, { depth: 12, multipv: 5 }); const p = tc && r.lines.length ? C.layerPick(m.fen, r.lines, tc.L.id) : null; if (p && p.uci && p.uci !== m.uci) u = p.uci; } catch (e) { }
+  return (REVIEW.best[m.i] = u);
+}
+const bestOf = m => REVIEW.best[m.i] || m.best;
 async function momentCompare(m) {
   if (REVIEW.cmp[m.i]) return REVIEW.cmp[m.i];
-  const [a, b] = [await afterMove(m.fen, m.uci), await afterMove(m.fen, m.best)];
+  const [a, b] = [await afterMove(m.fen, m.uci), await afterMove(m.fen, await styleBest(m))];
   const cmp = a && b ? C.compareMoves(m.fen, a, b) : null;
   REVIEW.cmp[m.i] = cmp; return cmp;
 }
@@ -157,7 +168,7 @@ function renderReview() {
     const m = RM(), cmp = REVIEW.cmp[m.i];
     const B = Board(bel, { interactive: step === 'try' && !REVIEW.view, onMove: u => reviewTry(u) });
     if (REVIEW.view) B.set(REVIEW.view.fens[REVIEW.view.ply], { orient: me, last: REVIEW.view.ply ? REVIEW.view.moves[REVIEW.view.ply - 1] : null });
-    else B.set(m.fen, { orient: me, last: m.i > 0 ? g.recs[m.i - 1] && g.recs[m.i - 1].uci : null, arrows: step === 'reveal' && cmp ? [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }] : [] });
+    else B.set(m.fen, { orient: me, last: m.i > 0 ? g.recs[m.i - 1] && g.recs[m.i - 1].uci : null, arrows: step === 'reveal' && cmp ? [{ u: m.uci, c: '#c8372d' }, { u: bestOf(m), c: '#3a8a3a' }] : [] });
   }
   const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
   on('rvExit', reviewExit); on('rvExit2', reviewExit);
@@ -204,9 +215,9 @@ async function reviewTry(u) {
   try {
     const san = C.sanOf(m.fen, u);
     if (u === m.uci) { REVIEW.tries--; REVIEW.tryMsg = 'That is the move you played. Look for a different one.'; return renderReview(); }
-    const b = await afterMove(m.fen, m.best, 12), t = u === m.best ? b : await afterMove(m.fen, u, 12);
+    const best = await styleBest(m), b = await afterMove(m.fen, best, 12), t = u === best ? b : await afterMove(m.fen, u, 12);
     const lost = (C.winPct(b.cp, null) - C.winPct(t.cp, null));
-    if (u === m.best || lost < 4) { REVIEW.tryMsg = (u === m.best ? 'Yes! ' + san + ' is the move.' : san + ' works too, about as well as ' + C.sanOf(m.fen, m.best) + '.') + ' Here is why it beats ' + m.san + '.'; return reviewReveal(); }
+    if (u === best || lost < 4) { REVIEW.tryMsg = (u === best ? 'Yes! ' + san + ' is the move.' : san + ' works too, about as well as ' + C.sanOf(m.fen, best) + '.') + ' Here is why it beats ' + m.san + '.'; return reviewReveal(); }
     // judged against both: the move they played (is it an improvement?) and the best (is there more?)
     const p = await afterMove(m.fen, m.uci, 12);
     const reply = t.pv[0] ? C.sanOf((() => { const c = C.load(m.fen); C.tryMove(c, u); return c.fen(); })(), t.pv[0]) : null;
@@ -236,7 +247,7 @@ function reviewTalk(text) {
   const end = resignNote(g); if (end) facts.push('How it ended: ' + end.text);
   if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
   else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
-  COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, m.best) + ' (green).' } : null };
+  COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: bestOf(m), c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, bestOf(m)) + ' (green).' } : null };
   REVIEW.on = false; renderCoach();
   coachSay(text || (m ? 'About move ' + m.fullmove + ' (' + m.san + ')…' : 'Can we talk about that game?'));
 }

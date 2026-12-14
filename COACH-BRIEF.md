@@ -103,6 +103,11 @@ chess together, disagree, and want the argument settled with a reason.
     go through the walkthrough like any other, the facts stay in the coach's notes, and a resigned game gets its own
     point: was the position really lost? If not, play on from there. A reply where the model speaks as the player
     is replaced by the built-in coach.
+14. **Different styles hold different values, for real.** A coach's better move is its own style's pick among
+    the near-best moves, and to the coach it is the best move: no hedging against the engine (that comparison is
+    the Director's). Over the board a coach plays at the rating set, and its style decides which move of that
+    quality it plays, mistakes included. The facts never bend: a move that loses something is a mistake in every
+    style.
 
 ## Where each point lives in the code
 

@@ -9,29 +9,16 @@ function playLevel() {
   const R = ensureReport(), s = coachState();
   return s.playLevel || (R && R.A.avgRating ? Math.round(R.A.avgRating / 50) * 50 : 1200);
 }
-// strength -> engine depth and how much the coach cares about accuracy vs style (lambda)
-function playParams(elo) {
-  const e = Math.max(400, Math.min(2800, elo));
-  return { depth: Math.round(Math.max(4, Math.min(14, 4 + (e - 400) / 220))), lambda: 0.04 + (e - 400) / 2400 * 0.6, mateSure: e >= 1000 };
+// The coach's move at the chosen strength, in its own style: core3.js humanMove (how far it looks and how much it
+// lets slip come from the strength; which move of that quality, from its layer, as on the Style tab).
+// the move your coach would recommend here: its own style's pick among the near-best moves (see review.js styleBest)
+function coachBestLine(fen, lines) {
+  const L = currentLayer(), p = L && lines && lines.length ? C.layerPick(fen, lines, L.id) : null;
+  return (p && lines.find(l => l.pv && l.pv[0] === p.uci)) || lines[0];
 }
-// the coach's move: its layer's style among the engine's candidates, softened by the strength setting
 function coachMove(fen, lines, elo) {
-  const L = currentLayer(); const P = playParams(elo);
-  const best = lines[0], wBest = C.lineWP(best);
-  if (best.mate != null && best.mate > 0 && P.mateSure) return best.pv[0];
-  const layer = L ? C.layerFor(L.id) : null, F0 = C.features(fen);
-  const opts = [];
-  for (const l of lines) {
-    if (!l.pv || !l.pv[0] || opts.some(o => o.u === l.pv[0])) continue;
-    const loss = Math.max(0, wBest - C.lineWP(l));
-    let style = 0;
-    if (layer && F0) { const it = C.intents(fen, l.pv[0], F0); if (it) { const z = C.zIntent(it.x); for (const d of C.DIMS) style += (layer.w[d] || 0) * z[d]; } }
-    opts.push({ u: l.pv[0], score: 0.6 * style - P.lambda * loss });
-  }
-  if (!opts.length) return best.pv[0];
-  const mx = Math.max(...opts.map(o => o.score)); const ws = opts.map(o => Math.exp(o.score - mx)); const tot = ws.reduce((a, b) => a + b, 0);
-  let r = Math.random() * tot; for (let i = 0; i < opts.length; i++) { r -= ws[i]; if (r <= 0) return opts[i].u; }
-  return opts[0].u;
+  const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null });
+  return m ? m.uci : lines[0].pv[0];
 }
 // training starts taken from the player's own analysed games
 function trainingStarts() {
@@ -118,15 +105,16 @@ async function playTurn() {
   if (ch.turn() === G.you) {
     // analyse your position in the background, for teaching checks and hints
     PLAY.busy = false; renderPlay();
-    if (!G.evals[i]) G.lines = evalNow(G.fen, 12, 3).then(l => { G.evals[i] = evalRecord(l); G.curLines = l; return l; }).catch(() => null);
+    if (!G.evals[i]) G.lines = evalNow(G.fen, 12, 5).then(l => { G.evals[i] = evalRecord(l); G.curLines = l; return l; }).catch(() => null);
     return;
   }
   PLAY.busy = true; renderPlay();
   try {
-    const p = playParams(G.elo);
-    const lines = await evalNow(G.fen, Math.max(p.depth, 8), 5);
+    // the coach's own view, only as deep as a player of this strength looks (not stored as the position's
+    // evaluation: the review after the game evaluates every position properly)
+    const lv = C.humanLevel(G.elo);
+    const lines = await evalNow(G.fen, lv.depth, lv.lines);
     if (G !== PLAY.game) return;
-    G.evals[i] = evalRecord(lines);
     const u = coachMove(G.fen, lines, G.elo);
     G.coachLines = lines;
     const fenB = G.fen;
@@ -156,7 +144,7 @@ async function playUserMove(u) {
     if (after && after.length) {
       const wBest = C.lineWP(lines[0]), wYou = 100 - C.lineWP(after[0]), loss = Math.max(0, wBest - wYou);
       const react = reactTo(moveKind(before, u, i), loss);
-      if (u === lines[0].pv[0]) G.talk = react && Math.random() < 0.6 ? react : Math.random() < 0.25 ? coachLine('good') : '';
+      if (u === coachBestLine(before, lines).pv[0]) G.talk = react && Math.random() < 0.6 ? react : Math.random() < 0.25 ? coachLine('good') : '';
       else if (loss >= 15) {
         const what = wBest >= 60 && wYou < 60 ? 'your advantage' : wYou < 30 ? 'the game' : Math.round(loss) + '% of your winning chances';
         G.pendingBlunder = { i, before, u, loss, what }; G.talk = coachLine('blunder', what); renderPlay(); return;
@@ -226,14 +214,14 @@ function playTakeback() {
   if (n < 0) return;
   G.moves = G.moves.slice(0, n); G.fens = G.fens.slice(0, n + 1); G.evals = G.evals.slice(0, n + 1); G.fen = G.fens[n]; G.last = G.moves[n - 1] || null;
   G.takebacks++; G.pendingBlunder = null; G.talk = 'Take your time.'; G.hintStep = 0; void ch0;
-  G.lines = evalNow(G.fen, 12, 3).then(l => { G.evals[n] = evalRecord(l); G.curLines = l; return l; }).catch(() => null);
+  G.lines = evalNow(G.fen, 12, 5).then(l => { G.evals[n] = evalRecord(l); G.curLines = l; return l; }).catch(() => null);
   renderPlay();
 }
 async function playHint() {
   const G = PLAY.game; if (!G || G.over || PLAY.busy) return;
   const lines = G.lines ? await G.lines : null; if (!lines || !lines.length) return;
   G.hints++; G.hintStep = Math.min(3, (G.hintStep || 0) + 1);
-  const best = lines[0], u = best.pv[0], prev = G.moves[G.moves.length - 1] || null;
+  const best = coachBestLine(G.fen, lines), u = best.pv[0], prev = G.moves[G.moves.length - 1] || null; G.hintLine = best;
   const ex = C.explainBest(G.fen, best, prev);
   const name = theCoach() ? theCoach().c.name : 'Coach';
   if (G.hintStep === 1) {
@@ -260,6 +248,8 @@ async function playEnd(result, how) {
     const yours = recs.filter(r => r.side === G.you && !r.forced), theirs = recs.filter(r => r.side !== G.you && !r.forced);
     const acc = rs => rs.length ? C.gameAcc(rs.map(r => r.acc)) : null;
     G.review = { recs, yourAcc: acc(yours), coachAcc: acc(theirs), moments: yours.filter(r => r.loss >= 6).sort((a, b) => b.loss - a.loss).slice(0, 3) };
+    // the better move shown for each moment is the coach's own pick (see coachBestLine)
+    for (const m of G.review.moments) { try { const b = coachBestLine(m.fen, await evalNow(m.fen, 10, 5)); if (b && b.pv[0] && b.pv[0] !== m.uci) m.best = b.pv[0]; } catch (e) { } }
     const s = coachState(); s.playGames = (s.playGames || []).concat([{ at: Date.now(), result, elo: G.elo, you: G.you, label: G.label, acc: G.review.yourAcc, takebacks: G.takebacks, hints: G.hints, moves: G.moves.length }]).slice(-30); saveCoach(s);
   } catch (e) { G.review = { error: e.message }; }
   renderPlay();
@@ -281,8 +271,9 @@ function renderPlay() {
   const G = PLAY.game, c = tc.c;
   if (!G) return;
   const ch = C.load(G.fen), yourTurn = ch.turn() === G.you && !G.over && !G.pendingBlunder;
-  const hintSq = G.hintStep >= 2 && G.curLines && G.curLines[0] ? G.curLines[0].pv[0].slice(0, 2) : null;
-  const arrows = G.hintStep >= 3 && G.curLines && G.curLines[0] ? [{ u: G.curLines[0].pv[0], c: '#3a8a3a' }] : [];
+  const hl = G.hintLine && G.hintLine.pv && G.hintLine.pv[0] ? G.hintLine : null;
+  const hintSq = G.hintStep >= 2 && hl ? hl.pv[0].slice(0, 2) : null;
+  const arrows = G.hintStep >= 3 && hl ? [{ u: hl.pv[0], c: '#3a8a3a' }] : [];
   const sanList = (() => { const c2 = C.load(G.startFen); const out = []; G.moves.forEach((u, k) => { const m = C.tryMove(c2, u); if (m) out.push((c2.turn() === 'b' ? (Math.floor(k / 2) + 1) + '. ' : '') + m.san); }); return out.join(' '); })();
   let html = '<div class="wrap"><div class="row" style="justify-content:space-between;align-items:center;margin-top:10px"><div><div class="note">Playing ' + esc(c.name) + ' · ' + esc(G.label) + ' · level ' + G.elo + (G.teach ? ' · teaching mode' : '') + '</div></div><button type="button" class="alt" id="plExit">Back to talking</button></div>' +
     '<div class="board" id="plBoard" style="max-width:520px;margin:10px auto"></div>' +
@@ -297,7 +288,7 @@ function renderPlay() {
     const Rv = G.review;
     html += '<div class="card" style="max-width:560px;margin:10px auto"><h3>Debrief</h3>' + (!Rv ? '<p class="note">Reviewing the game…</p>' : Rv.error ? '<p class="note">The review stopped: ' + esc(Rv.error) + '</p>' :
       '<p>Your accuracy ' + (Rv.yourAcc != null ? Rv.yourAcc.toFixed(1) : '–') + ' · ' + esc(c.name) + ' (playing at ' + G.elo + ') ' + (Rv.coachAcc != null ? Rv.coachAcc.toFixed(1) : '–') + (G.takebacks ? ' · ' + G.takebacks + ' takebacks' : '') + (G.hints ? ' · ' + G.hints + ' hints' : '') + '</p>' +
-      (Rv.moments.length ? '<p class="note">Your key moments: the position before each move, your move in red, the best move in green.</p>' + Rv.moments.map((m, k) => '<div style="margin:10px 0"><div class="board pm" data-k="' + k + '" style="max-width:300px"></div><p class="note">Move ' + m.fullmove + ': you played ' + esc(m.san) + ' (' + esc(m.cls) + ', −' + Math.round(m.loss) + '%). Better was ' + esc(C.annotateLine(m.fen, (G.evals[m.i] && G.evals[m.i].pv) || [m.best], 4)) + '.</p></div>').join('') : '<p>No real mistakes. Raise the level next time.</p>') +
+      (Rv.moments.length ? '<p class="note">Your key moments: the position before each move, your move in red, the better move in green.</p>' + Rv.moments.map((m, k) => '<div style="margin:10px 0"><div class="board pm" data-k="' + k + '" style="max-width:300px"></div><p class="note">Move ' + m.fullmove + ': you played ' + esc(m.san) + ' (' + esc(m.cls) + ', −' + Math.round(m.loss) + '%). Better was ' + esc(C.annotateLine(m.fen, (G.evals[m.i] && G.evals[m.i].pv) || [m.best], 4)) + '.</p></div>').join('') : '<p>No real mistakes. Raise the level next time.</p>') +
       '<p class="note">Any questions about this game? ' + esc(c.name) + ' will go through it with you.</p><div class="row"><button type="button" class="go" id="plTalk">Talk it over with ' + esc(c.name) + '</button><button type="button" class="alt" id="plAgain">Play again</button></div>') + '</div>';
   }
   html += '</div>';

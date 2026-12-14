@@ -191,6 +191,97 @@ function layerPick(fen, lines, layerId) {
   return { uci: top.l.pv[0], layer, mode: modeLabel, objective: top.l.pv[0] === best.pv[0], lossVsBest: wBest - lineWP(top.l), reason, why: contrib };
 }
 
+/* ---------- the coach's own moves when you play it ---------- */
+// Its layer's decision (as layerPick: the same weights, the sharp/quiet variants, a tolerance for "about as good"),
+// seen through a strength setting. Below master level a player does not see everything: the engine lines given here
+// come from a shallow search ("sight"), the tolerance for near-equal moves is wider, the choice is less certain (a
+// temperature), and now and then a move is simply worse than intended (a slip). Shared with tools/coachcalib.js,
+// which measured the table against target accuracy per rating (HOW-STYLE-WORKS.md).
+// columns: rating, sight depth, engine lines, extra tolerance (win %), weight on loss, temperature, slip chance
+const STRENGTH = [
+  [600, 1, 8, 14, 0.10, 1.00, 0.12],
+  [850, 2, 8, 10, 0.13, 0.85, 0.08],
+  [1200, 3, 7, 7, 0.18, 0.65, 0.05],
+  [1600, 5, 6, 4, 0.25, 0.45, 0.025],
+  [2000, 8, 5, 2, 0.32, 0.32, 0.01],
+  [2400, 11, 5, 0.5, 0.35, 0.22, 0.003],
+  [2800, 14, 4, 0, 0.45, 0.12, 0]];
+function strengthAt(elo) {
+  const e = Math.max(STRENGTH[0][0], Math.min(STRENGTH[STRENGTH.length - 1][0], elo || 1200));
+  let i = 0; while (i < STRENGTH.length - 2 && e > STRENGTH[i + 1][0]) i++;
+  const a = STRENGTH[i], b = STRENGTH[i + 1], t = (e - a[0]) / (b[0] - a[0]), m = k => a[k] + (b[k] - a[k]) * t;
+  return { elo: e, depth: Math.round(m(1)), lines: Math.round(m(2)), tol: m(3), k: m(4), tau: m(5), slip: m(6) };
+}
+// every candidate with the chance this coach plays it
+function coachPickProbs(fen, lines, layerId, elo) {
+  lines = (lines || []).filter(l => l && l.pv && l.pv[0]); if (!lines.length) return [];
+  const S = strengthAt(elo), layer = layerFor(layerId);
+  let w = layer.w, tol = layer.tol;
+  const char = C.positionCharacter(fen, lines);
+  if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; }
+  const best = lines[0], wBest = lineWP(best);
+  if (best.mate != null && best.mate > 0 && S.elo >= 1000) return [{ u: best.pv[0], p: 1, loss: 0, why: 'mate' }];
+  const F0 = features(fen), opts = [];
+  for (const l of lines) {
+    if (opts.some(o => o.u === l.pv[0])) continue;
+    const wp = lineWP(l), loss = Math.max(0, wBest - wp); let style = 0;
+    const it = F0 ? intents(fen, l.pv[0], F0) : null;
+    if (it) { const z = zIntent(it.x); for (const d of DIMS) style += (w[d] || 0) * z[d]; }
+    // "about as good" as it sees it; stronger players also never throw a won position away for style
+    const ok = loss <= tol + S.tol && (S.tol >= 6 || !(wBest >= 50 && wp < 50));
+    opts.push({ u: l.pv[0], loss, style, ok, score: style - S.k * loss });
+  }
+  const pool = opts.filter(o => o.ok).length ? opts.filter(o => o.ok) : [opts[0]], bad = opts.filter(o => !pool.includes(o));
+  const mx = Math.max(...pool.map(o => o.score)), ws = pool.map(o => Math.exp((o.score - mx) / S.tau)), tot = ws.reduce((a, b) => a + b, 0);
+  const slip = bad.length ? S.slip : 0;
+  opts.forEach(o => { o.p = 0; });
+  pool.forEach((o, i) => { o.p = (1 - slip) * ws[i] / tot; o.why = 'style'; });
+  bad.forEach(o => { o.p = slip / bad.length; o.why = 'slip'; });
+  return opts;
+}
+function coachPick(fen, lines, layerId, elo, rnd) {
+  const ps = coachPickProbs(fen, lines, layerId, elo); if (!ps.length) return null;
+  let r = (rnd || Math.random)(); for (const o of ps) { r -= o.p; if (r <= 0) return o; }
+  return ps[0];
+}
+
+/* ---------- how a coach plays at a given strength, in its own style ----------
+   Two separate questions for every move:
+   1. How good is it? That is the strength. The coach looks only as far as a player of that rating tends to
+      (humanLevel depth: the moves it can't see are the tactics it misses), and lets slip as much as such a player
+      does: a draw among the moves it sees, weighted by how much each one gives away in its own view (T, in
+      winning-chance points). Calibrated by self-play against typical Chess.com accuracy for each rating.
+   2. Which move of that quality? That is the style, decided as on the Style tab (layerPick): among the moves of
+      about the drawn quality, the one its layer values most (its sharp/quiet variant where it has one). A good move
+      is chosen from all the near-best moves; a mistake from the mistakes of about the same size, so a coach's
+      mistakes are in character too (an attacker over-presses, a positional player drifts). */
+// [rating, how deep it looks, how much it lets slip (T), how many moves it considers]
+const HUMAN_LEVELS = [[400, 1, 20, 24], [850, 1, 13, 20], [1200, 2, 10, 16], [1600, 3, 6, 12], [2000, 5, 3.5, 10], [2400, 8, 1.8, 8], [2800, 12, 0.8, 6]];
+function humanLevel(elo) {
+  const e = Math.max(400, Math.min(2800, elo || 1200)), P = HUMAN_LEVELS;
+  let k = 0; while (k < P.length - 2 && e > P[k + 1][0]) k++;
+  const [e0, d0, t0, n0] = P[k], [e1, d1, t1, n1] = P[k + 1], f = (e - e0) / (e1 - e0);
+  return { depth: Math.max(1, Math.round(d0 + (d1 - d0) * f)), T: t0 + (t1 - t0) * f, mateSure: e >= 1000, lines: Math.round(n0 + (n1 - n0) * f) };
+}
+function humanMove(fen, lines, o) {
+  const lv = humanLevel(o.elo), rnd = o.rand || Math.random;
+  const best = lines && lines[0]; if (!best || !best.pv || !best.pv[0]) return null;
+  if (best.mate != null && best.mate > 0 && lv.mateSure) return { uci: best.pv[0], loss: 0, mate: true };
+  const wBest = lineWP(best), cands = [];
+  for (const l of lines) { if (!l.pv || !l.pv[0] || cands.some(c => c.u === l.pv[0])) continue; cands.push({ u: l.pv[0], l, loss: Math.max(0, wBest - lineWP(l)) }); }
+  const pick = (arr, f) => { const v = arr.map(f), mx = Math.max(...v), ws = v.map(x => Math.exp(x - mx)); let r = rnd() * ws.reduce((a, b) => a + b, 0); for (let i = 0; i < arr.length; i++) { r -= ws[i]; if (r <= 0) return arr[i]; } return arr[arr.length - 1]; };
+  const s = pick(cands, c => -c.loss / lv.T);                       // 1. how good
+  if (!o.layerId) return { uci: s.u, loss: s.loss };
+  const layer = layerFor(o.layerId); let w = layer.w, tol = layer.tol;  // 2. which one, by style
+  const char = C.positionCharacter(fen, lines); if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; }
+  const good = s.loss <= tol, F0 = (o.cache && o.cache.__F0) || features(fen); if (o.cache) o.cache.__F0 = F0;
+  const pool = cands.filter(c => good ? c.loss <= tol && !(wBest >= 50 && lineWP(c.l) < 50) : c.loss >= s.loss * 0.5 && c.loss <= s.loss * 1.5 + 2);
+  const zOf = u => { const k = o.cache && o.cache[u]; if (k !== undefined) return k; const it = intents(fen, u, F0), z = it ? zIntent(it.x) : null; if (o.cache) o.cache[u] = z; return z; };
+  for (const c of pool) { let sc = 0; const z = zOf(c.u); if (z) for (const d of DIMS) sc += (w[d] || 0) * z[d]; c.style = sc - 0.35 * c.loss; }
+  const ch = pool.length ? pick(pool, c => c.style / 0.25) : s;
+  return { uci: ch.u, loss: ch.loss, styled: ch !== s, good };
+}
+
 /* ---------- the chess personality test ---------- */
 /* answers: [{fen, uci, cands:[{u, wp}], secs}] -> profile */
 function scoreTest(answers) {
@@ -386,5 +477,5 @@ function errorMechanics(fenBefore, uci, e1) {
   return out;
 }
 
-Object.assign(C, { sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, scoreTest, valueSentence, mistakeCauses, errorMechanics });
+Object.assign(C, { humanLevel, humanMove, sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, strengthAt, coachPickProbs, coachPick, scoreTest, valueSentence, mistakeCauses, errorMechanics });
 })(typeof window !== 'undefined' ? window : globalThis);
