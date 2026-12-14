@@ -264,15 +264,16 @@ async function playEnd(result, how) {
   } catch (e) { G.review = { error: e.message }; }
   renderPlay();
 }
+// "Talk it over": the game goes through the same walkthrough as a Chess.com game (what went well, the moments,
+// how it ended), with the facts in the coach's hands. It used to send a message in the player's voice ("I lost, my
+// accuracy 92%…"), which small models then carried on as if they were the player.
 function playDiscuss() {
   const G = PLAY.game; if (!G || !G.review || !G.review.recs) return;
-  const m = G.review.moments[0];
-  const txt = 'Go over the game we just played (' + (G.over.result === 'win' ? 'I won' : G.over.result === 'draw' ? 'a draw' : 'I lost') + ', my accuracy ' + (G.review.yourAcc != null ? G.review.yourAcc.toFixed(0) : '?') + '%' + (G.takebacks ? ', ' + G.takebacks + ' takebacks' : '') + (G.hints ? ', ' + G.hints + ' hints' : '') + '). ' + (m ? 'My worst move was ' + m.san + ' on move ' + m.fullmove + ' (it cost ' + Math.round(m.loss) + '% winning chances; best was ' + C.sanOf(m.fen, m.best) + ').' : 'I made no big mistakes.');
-  // hand the coach this game, not the latest Chess.com one
-  const cn = theCoach() ? theCoach().c.name : 'the coach', res = G.over.result === 'win' ? 'won' : G.over.result === 'draw' ? 'drew' : 'lost';
-  COACH.context = { facts: ['Game to discuss: the training game against ' + cn + (G.label !== 'New game' ? ' (' + G.label + ')' : '') + ' at level ' + G.elo + ', which they ' + res + '. Their accuracy ' + (G.review.yourAcc != null ? G.review.yourAcc.toFixed(1) : '?') + '; ' + cn + '\'s ' + (G.review.coachAcc != null ? G.review.coachAcc.toFixed(1) : '?') + '.' + (G.takebacks ? ' They took back ' + G.takebacks + ' moves.' : '') + (G.hints ? ' They asked for ' + G.hints + ' hints.' : '') + (m ? ' Their worst move: move ' + m.fullmove + ' ' + m.san + ' (' + m.cls + ', winning chances ' + Math.round(m.wpBefore) + '% to ' + Math.round(m.wpAfter) + '%); best was ' + C.sanOf(m.fen, m.best) + '.' : ' No big mistakes.')],
-    show: m ? { fen: m.fen, orient: G.you, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': you played ' + m.san + ' (red); best was ' + C.sanOf(m.fen, m.best) + ' (green).' } : null };
-  PLAY.on = false; renderCoach(); coachSay(txt);
+  const tc = theCoach(), last = G.fens.length - 1, ev = G.evals[last] || {}, ch = C.load(G.fen);
+  const sign = ch.turn() === G.you ? 1 : -1; // evaluations are from the side to move
+  const endCp = ev.mate != null ? (ev.mate > 0 ? 10000 : -10000) * sign : ev.cp != null ? ev.cp * sign : null;
+  PLAY.on = false;
+  reviewStartGame({ key: 'play|' + Date.now(), recs: G.review.recs, meta: { training: true, userColor: G.you, endTime: Date.now(), result: G.over.result, how: G.over.how, resigned: /resigned/i.test(G.over.how || ''), oppName: tc ? tc.c.name : 'your coach', endCp, endFen: G.fen, endMove: +G.fen.split(' ')[5] || Math.floor(G.moves.length / 2) + 1, elo: G.elo } });
 }
 function renderPlay() {
   const body = $('#coachBody'); if (!body) return;

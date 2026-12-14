@@ -8467,6 +8467,9 @@ async function coachSay0(tc, text, opening) {
     const parts = entry.text.split(/(?<=[.!?])\s+/), kept = parts.filter(p => !said || norm(p) !== said && !said.includes(norm(p)) || norm(p).length < 4);
     if (kept.length < parts.length) entry.text = kept.join(' ').trim();
     if (entry.text.length < 12) entry.text = builtinReply(tc.c, B, text);
+    // small models can slip into the player's role and carry on in their voice ("I lost the game against you, I
+    // felt stressed…"): a reply that speaks as the player is not shown, the built-in coach answers instead
+    if (speaksAsPlayer(entry.text)) entry.text = builtinReply(tc.c, B, text) + '\n(The AI model mixed up who was who, so this reply came from the built-in coach.)';
   }
   const hw = /^HOMEWORK:\s*(.+)$/m.exec(entry.text);
   const s3 = coachState(); s3.chat[s3.chat.length - 1] = entry;
@@ -8478,6 +8481,14 @@ async function coachSay0(tc, text, opening) {
   saveCoach(s3);
 }
 
+// first-person claims a coach would not make about itself: losing or resigning, its accuracy, its mistakes, how it
+// felt; when they outnumber the times it talks to "you", the model is speaking as the player
+function speaksAsPlayer(t) {
+  const parts = t.split(/(?<=[.!?])\s+/);
+  const me = parts.filter(x => /\b(?:I (?:lost|resigned|blundered|made (?:no|a|some|a few|big|many) (?:big )?(?:mistakes?|errors?)|felt|was (?:thinking|confident|stressed|nervous|scared))|my (?:accuracy|mistakes?|strategy|calculations?|rating|games|defensive moves)|protect my king)\b/i.test(x)).length;
+  const you = (t.match(/\byou(?:r|rs|'re|'ll|'d|'ve)?\b/gi) || []).length;
+  return me >= 2 && me >= you;
+}
 /* ---- the Coach view ---- */
 // the "recommended" choice says which model it means on this device, once the graphics check has run
 function recLabel() {
@@ -8826,15 +8837,16 @@ async function playEnd(result, how) {
   } catch (e) { G.review = { error: e.message }; }
   renderPlay();
 }
+// "Talk it over": the game goes through the same walkthrough as a Chess.com game (what went well, the moments,
+// how it ended), with the facts in the coach's hands. It used to send a message in the player's voice ("I lost, my
+// accuracy 92%…"), which small models then carried on as if they were the player.
 function playDiscuss() {
   const G = PLAY.game; if (!G || !G.review || !G.review.recs) return;
-  const m = G.review.moments[0];
-  const txt = 'Go over the game we just played (' + (G.over.result === 'win' ? 'I won' : G.over.result === 'draw' ? 'a draw' : 'I lost') + ', my accuracy ' + (G.review.yourAcc != null ? G.review.yourAcc.toFixed(0) : '?') + '%' + (G.takebacks ? ', ' + G.takebacks + ' takebacks' : '') + (G.hints ? ', ' + G.hints + ' hints' : '') + '). ' + (m ? 'My worst move was ' + m.san + ' on move ' + m.fullmove + ' (it cost ' + Math.round(m.loss) + '% winning chances; best was ' + C.sanOf(m.fen, m.best) + ').' : 'I made no big mistakes.');
-  // hand the coach this game, not the latest Chess.com one
-  const cn = theCoach() ? theCoach().c.name : 'the coach', res = G.over.result === 'win' ? 'won' : G.over.result === 'draw' ? 'drew' : 'lost';
-  COACH.context = { facts: ['Game to discuss: the training game against ' + cn + (G.label !== 'New game' ? ' (' + G.label + ')' : '') + ' at level ' + G.elo + ', which they ' + res + '. Their accuracy ' + (G.review.yourAcc != null ? G.review.yourAcc.toFixed(1) : '?') + '; ' + cn + '\'s ' + (G.review.coachAcc != null ? G.review.coachAcc.toFixed(1) : '?') + '.' + (G.takebacks ? ' They took back ' + G.takebacks + ' moves.' : '') + (G.hints ? ' They asked for ' + G.hints + ' hints.' : '') + (m ? ' Their worst move: move ' + m.fullmove + ' ' + m.san + ' (' + m.cls + ', winning chances ' + Math.round(m.wpBefore) + '% to ' + Math.round(m.wpAfter) + '%); best was ' + C.sanOf(m.fen, m.best) + '.' : ' No big mistakes.')],
-    show: m ? { fen: m.fen, orient: G.you, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': you played ' + m.san + ' (red); best was ' + C.sanOf(m.fen, m.best) + ' (green).' } : null };
-  PLAY.on = false; renderCoach(); coachSay(txt);
+  const tc = theCoach(), last = G.fens.length - 1, ev = G.evals[last] || {}, ch = C.load(G.fen);
+  const sign = ch.turn() === G.you ? 1 : -1; // evaluations are from the side to move
+  const endCp = ev.mate != null ? (ev.mate > 0 ? 10000 : -10000) * sign : ev.cp != null ? ev.cp * sign : null;
+  PLAY.on = false;
+  reviewStartGame({ key: 'play|' + Date.now(), recs: G.review.recs, meta: { training: true, userColor: G.you, endTime: Date.now(), result: G.over.result, how: G.over.how, resigned: /resigned/i.test(G.over.how || ''), oppName: tc ? tc.c.name : 'your coach', endCp, endFen: G.fen, endMove: +G.fen.split(' ')[5] || Math.floor(G.moves.length / 2) + 1, elo: G.elo } });
 }
 function renderPlay() {
   const body = $('#coachBody'); if (!body) return;
@@ -8925,7 +8937,7 @@ function wentWell(g) {
   const me = g.meta.userColor, op = me === 'w' ? 'b' : 'w';
   const mine = g.recs.filter(r => r.side === me), out = [];
   const ya = sideAcc(g, me), oa = sideAcc(g, op);
-  if (ya != null) out.push('Accuracy ' + ya.toFixed(0) + '%' + (oa != null ? ' against their ' + oa.toFixed(0) + '%' : '') + (ya >= 85 ? ': a clean game for long stretches.' : ya >= 75 ? ': solid, with a few holes.' : ': a rough one, and that\'s fine: rough games teach the most.'));
+  if (ya != null) out.push('Accuracy ' + ya.toFixed(0) + '%' + (oa != null ? ' against their ' + oa.toFixed(0) + '%' : '') + (ya >= 85 ? (mine.length >= 12 ? ': a clean game for long stretches.' : ': clean while it lasted.') : ya >= 75 ? ': solid, with a few holes.' : ': a rough one, and that\'s fine: rough games teach the most.'));
   const ahead = mine.filter(r => r.wpBefore >= 60).length;
   if (mine.length && ahead / mine.length >= 0.4) out.push('You were ahead for ' + ahead + ' of your ' + mine.length + ' moves' + (ahead / mine.length >= 0.7 ? ', in control most of the game.' : '.'));
   const best = mine.filter(r => r.cls === 'Brilliant' || r.cls === 'Great').concat(mine.filter(r => r.opp && r.opp.found && r.opp.kind === 'tactic'));
@@ -8941,6 +8953,10 @@ function reviewGames() {
 }
 function reviewStart(key) {
   const g = reviewGames().find(x => x.key === key) || reviewGames()[0]; if (!g) return;
+  reviewStartGame(g);
+}
+// also used for a game just played against the coach (play.js builds the same shape: meta + graded moves)
+function reviewStartGame(g) {
   Object.assign(REVIEW, { on: true, g, key: g.key, moments: reviewMoments(g), k: -1, step: 'summary', intent: null, said: '', cmp: {}, tries: 0, tryMsg: '', view: null, habits: [] });
   renderReview();
 }
@@ -8993,17 +9009,27 @@ function cardHTML(card) {
   return '<div class="lcard">' + card.rows.map(r => '<p><b>' + esc(r.h) + (/[?.!]$/.test(r.h) ? '' : '.') + '</b> ' + withTerms(r.p) + '</p>').join('') + '</div>';
 }
 
+// A resignation is a decision worth looking at: was the position really lost? Judged from the engine's view of the
+// final position, from the player's side, in winning chances.
+function resignNote(g) {
+  if (!g.meta.resigned || g.meta.endCp == null) return null;
+  const wp = C.winPct(g.meta.endCp, null), words = C.stateWords(g.meta.endCp), at = 'You resigned at move ' + g.meta.endMove;
+  if (wp >= 40) return { playOn: true, text: at + ', but the position was not lost: the engine had you ' + words + '. Resigning a playable position is the one move that is certain to lose. Want to play on from there and see?' };
+  if (wp >= 15) return { playOn: true, text: at + ', when you were worse (' + words + ') but not lost. Positions like that still turn around, especially against a human. Worth playing on next time.' };
+  return { playOn: false, text: at + ', when you were ' + words + '. Fair enough: that one was gone.' };
+}
 function renderReview() {
   const body = $('#coachBody'); if (!body) return;
   const tc = theCoach(); if (!tc || !REVIEW.g) { REVIEW.on = false; renderCoach(); return; }
   const c = tc.c, g = REVIEW.g, lens = reviewLens(), me = g.meta.userColor;
-  const head = '<div class="row" style="justify-content:space-between;align-items:center;margin-top:10px"><div><div class="note">Going through a game with ' + esc(c.name) + '</div><b>' + esc(g.meta.result === 'win' ? 'Won' : g.meta.result === 'draw' ? 'Drew' : 'Lost') + ' vs ' + esc(g.meta.oppName || '?') + ' · ' + esc(dateStr(g.meta.endTime)) + '</b></div><button type="button" class="alt" id="rvExit">Back to ' + esc(c.name) + '</button></div>';
+  const head = '<div class="row" style="justify-content:space-between;align-items:center;margin-top:10px"><div><div class="note">Going through a game with ' + esc(c.name) + '</div><b>' + esc(g.meta.resigned ? 'Resigned' : g.meta.result === 'win' ? 'Won' : g.meta.result === 'draw' ? 'Drew' : 'Lost') + ' vs ' + esc(g.meta.oppName || '?') + (g.meta.training ? ' (training game)' : '') + ' · ' + esc(dateStr(g.meta.endTime)) + '</b></div><button type="button" class="alt" id="rvExit">Back to ' + esc(c.name) + '</button></div>';
   let h = '<div class="wrap">' + head;
   const step = REVIEW.step;
   if (step === 'summary') {
-    const ww = wentWell(g), n = REVIEW.moments.length;
+    const ww = wentWell(g), n = REVIEW.moments.length, end = resignNote(g);
     h += '<div class="card"><h3 style="margin-top:0">What went well</h3>' + (ww.length ? '<ul>' + ww.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '<p>Honestly, not much went right in this one. That makes it a good game to learn from.</p>') +
-      '<p>' + (n ? n + ' moment' + (n > 1 ? 's' : '') + ' cost you the most. We\'ll take them one at a time.' : 'No big mistakes in this game: nothing cost you more than a little. Want to look at a different one?') + '</p>' +
+      (end ? '<h3>How it ended</h3><p>' + esc(end.text) + '</p>' + (end.playOn ? '<div class="row"><button type="button" class="go" id="rvPlayOn">Play on from there vs ' + esc(c.name) + '</button></div>' : '') : '') +
+      '<p>' + (n ? n + ' moment' + (n > 1 ? 's' : '') + ' cost you the most. We\'ll take them one at a time.' : g.meta.resigned ? 'No single move cost you much before that.' : g.meta.result === 'loss' ? 'No single move cost you much: this one slipped away a little at a time.' : 'No big mistakes in this game: nothing cost you more than a little.') + '</p>' +
       (n ? '<button type="button" class="go" id="rvNext">Start with move ' + REVIEW.moments[0].fullmove + '</button>' : '') + '</div>';
   } else if (step === 'end') {
     const hs = [...new Set(REVIEW.habits)];
@@ -9056,6 +9082,7 @@ function renderReview() {
   on('rvPrev', () => { if (REVIEW.view.ply > 0) { REVIEW.view.ply--; renderReview(); } });
   on('rvFwd', () => { if (REVIEW.view.ply < REVIEW.view.fens.length - 1) { REVIEW.view.ply++; renderReview(); } });
   on('rvViewEnd', () => { REVIEW.view = null; renderReview(); });
+  on('rvPlayOn', () => { REVIEW.on = false; playStart({ fen: g.meta.endFen, color: me, elo: g.meta.elo || playLevel(), teach: true, label: 'Playing on from move ' + g.meta.endMove }); });
   on('rvPlay', () => { const m = RM(); REVIEW.on = false; playStart({ fen: m.fen, color: me, elo: playLevel(), teach: true, label: 'Move ' + m.fullmove + ' vs ' + (g.meta.oppName || '?') }); });
   on('rvAnsGo', () => reviewTalk($('#rvAns').value.trim()));
   on('rvTalk', () => reviewTalk(''));
@@ -9117,7 +9144,8 @@ function reviewView(which) {
 // open the chat with this moment (or the whole game) as the topic
 function reviewTalk(text) {
   const m = REVIEW.step === 'reveal' ? RM() : null, cmp = m ? REVIEW.cmp[m.i] : null, g = REVIEW.g;
-  const facts = ['You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
+  const facts = [g.meta.training ? 'You are going through the training game they just played against you, which ' + (g.meta.resigned ? 'they resigned at move ' + g.meta.endMove : g.meta.result === 'win' ? 'they won' : g.meta.result === 'draw' ? 'was drawn' : 'they lost') + '. You were their opponent in it.' : 'You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
+  const end = resignNote(g); if (end) facts.push('How it ended: ' + end.text);
   if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
   else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
   COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: m.best, c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, m.best) + ' (green).' } : null };

@@ -957,6 +957,9 @@ async function coachSay0(tc, text, opening) {
     const parts = entry.text.split(/(?<=[.!?])\s+/), kept = parts.filter(p => !said || norm(p) !== said && !said.includes(norm(p)) || norm(p).length < 4);
     if (kept.length < parts.length) entry.text = kept.join(' ').trim();
     if (entry.text.length < 12) entry.text = builtinReply(tc.c, B, text);
+    // small models can slip into the player's role and carry on in their voice ("I lost the game against you, I
+    // felt stressed…"): a reply that speaks as the player is not shown, the built-in coach answers instead
+    if (speaksAsPlayer(entry.text)) entry.text = builtinReply(tc.c, B, text) + '\n(The AI model mixed up who was who, so this reply came from the built-in coach.)';
   }
   const hw = /^HOMEWORK:\s*(.+)$/m.exec(entry.text);
   const s3 = coachState(); s3.chat[s3.chat.length - 1] = entry;
@@ -968,6 +971,14 @@ async function coachSay0(tc, text, opening) {
   saveCoach(s3);
 }
 
+// first-person claims a coach would not make about itself: losing or resigning, its accuracy, its mistakes, how it
+// felt; when they outnumber the times it talks to "you", the model is speaking as the player
+function speaksAsPlayer(t) {
+  const parts = t.split(/(?<=[.!?])\s+/);
+  const me = parts.filter(x => /\b(?:I (?:lost|resigned|blundered|made (?:no|a|some|a few|big|many) (?:big )?(?:mistakes?|errors?)|felt|was (?:thinking|confident|stressed|nervous|scared))|my (?:accuracy|mistakes?|strategy|calculations?|rating|games|defensive moves)|protect my king)\b/i.test(x)).length;
+  const you = (t.match(/\byou(?:r|rs|'re|'ll|'d|'ve)?\b/gi) || []).length;
+  return me >= 2 && me >= you;
+}
 /* ---- the Coach view ---- */
 // the "recommended" choice says which model it means on this device, once the graphics check has run
 function recLabel() {

@@ -97,6 +97,12 @@ chess together, disagree, and want the argument settled with a reason.
 12. **Judge an attempt against their move and the best one.** "Not quite… you are clearly better" was confusing:
     his try (Bf4) was a real improvement on what he played (Nf3), just not the best (f4). Say both: better than
     your move, and there is something stronger still.
+13. **The app never speaks for the player, and a resignation is a decision to review.** After he resigned a
+    training game, the app sent "I lost, my accuracy 92%. I made no big mistakes" in his voice, and the small
+    model carried on as if it were him ("I lost the training game against you… I felt stressed"). Played games now
+    go through the walkthrough like any other, the facts stay in the coach's notes, and a resigned game gets its own
+    point: was the position really lost? If not, play on from there. A reply where the model speaks as the player
+    is replaced by the built-in coach.
 
 ## Where each point lives in the code
 
