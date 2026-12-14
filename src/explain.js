@@ -217,6 +217,26 @@ function mechanism(fen, mine, better) {
   if (c0.inCheck() && b0 && !a0.captured && a0.piece !== 'k' && b0.piece === 'k') fix.push({ kind: 'check-answer', text: 'there are three ways out of a check: move the king, take the checking piece, or block. ' + better.san + ' moves the king, and blocking with ' + mine.san + ' puts a piece on a square where it gets attacked' });
   if (!fix.length && b0 && (/\+/.test(b0.san) || b0.captured) && B.deep.net > A.deep.net) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you start with a forcing move, and the line runs ' + C.annotateLine(fen, B.deep.moves.slice(0, 5), 5) });
   if (A && B && A.F[me].kingDanger - B.F[me].kingDanger >= 12) fix.push({ kind: 'king', text: 'your king ends up much more exposed after ' + mine.san + ' than after ' + better.san });
+  // a piece pulled back when nothing attacked it: a move spent going backwards (worse in the opening, while they
+  // are still bringing pieces out), and sometimes it walks into a pin
+  const gapCp = (better.cp != null ? better.cp : 0) - (mine.cp != null ? mine.cp : 0);
+  if (!out.length && a0 && !a0.captured && 'nbq'.includes(a0.piece) && !/\+/.test(a0.san) && gapCp >= 80 && b0 && b0.from !== a0.from) {
+    const back = me === 'w' ? +a0.to[1] < +a0.from[1] : +a0.to[1] > +a0.from[1];
+    if (back && !att(c0, a0.from, op).length) {
+      const home = op === 'w' ? ['b1', 'g1', 'c1', 'f1'] : ['b8', 'g8', 'c8', 'f8'];
+      const undev = home.filter(h => { const q = c0.get(h); return q && q.color === op && (q.type === 'n' || q.type === 'b'); }).length;
+      let pin = '';
+      if (r && r.who === op) { const c2 = load(c1.fen()); if (tryMove(c2, r.from + r.to)) { const pn = C.pinAt(c2, r.to); if (pn && pn.pinned.sq === a0.to) pin = ', and after ' + r.san + ' it is pinned to your ' + nm(pn.behind.type); } }
+      // only where losing the move is the point: the opening while they are still developing, or a retreat into a pin
+      // (later on, a knight going back is often just a regrouping, and calling it wasted would be a guess)
+      const opening = (+fen.split(' ')[5] || 1) <= 12 && undev >= 1;
+      if (opening || pin) out.push({ kind: 'retreat', opening, text: 'your ' + nm(a0.piece) + ' on ' + a0.from + ' was not under attack, so ' + mine.san + ' spends a move going backwards' + (opening && undev >= 2 ? ' while they still have pieces to bring out' : '') + pin });
+    }
+  }
+  if (b0 && b0.piece === 'p' && !b0.captured && !fix.some(f => f.kind !== 'position')) {
+    const cb = load(fen); tryMove(cb, better.uci); const pt = C.pawnThreat(cb, b0.to);
+    if (pt) fix.push({ kind: 'threat', text: (out.some(o => o.kind === 'retreat') ? 'with ' + better.san + ' your ' + nm(a0.piece) + ' stays on ' + a0.from + ', and you threaten ' : 'with ' + better.san + ' you threaten ') + pt.push + ' next, which would hit their ' + nm(pt.target.type) + ' on ' + pt.target.sq + ': they have to spend time on it' });
+  }
   // no material in it: the difference is in the position the two lines leave
   if (!out.length && !fix.length && A.deep.net === B.deep.net) {
     const fa = A.Fd[me], fb = B.Fd[me], oa = A.Fd[op], ob = B.Fd[op], bits = [];
@@ -255,6 +275,8 @@ function stateWords(cp) {
 
 /* ---- habits, worded two ways: for players who go by feel (pattern) and for players who calculate (line) ---- */
 const HABITS = {
+  retreat: { pattern: 'Before pulling a piece back, check it is really attacked. If it is not, use the move to bring another piece in.', line: 'Before a retreat, calculate what they actually threaten against that piece; if nothing, spend the move on a piece that is not playing yet.' },
+  threat: { pattern: 'Look for pawn moves that threaten to hit their pieces: they gain space and time together.', line: 'Put quiet moves that prepare a threat on your candidate list, not only captures and checks.' },
   later: { pattern: 'When a move feels fine, picture two moves further: where could your pieces get trapped or overloaded?', line: 'Calculate one move deeper than feels necessary before a move that looks safe.' },
   position: { pattern: 'When nothing is hanging, choose the move that leaves your pieces happier and your king safer.', line: 'When no tactic decides, compare the positions each candidate leaves: king safety, pawns, piece activity.' },
   ignored: { pattern: 'Before every move, look at what of yours is attacked right now. Save it, defend it, or have a bigger threat ready.', line: 'Start every move by listing their captures in the current position; answer them before your own plan.' },
@@ -288,8 +310,8 @@ function compareMoves(fen, mine, better, opts) {
   // a material gain that is less than the better move wins: say 'only', so the reader sees why it still cost
   if (A.story && B.story && A.story.net > 0 && B.story.net > A.story.net) A.text = A.text.replace('you come out ' + matSay(A.story.net) + ' up', 'you come out only ' + matSay(A.story.net) + ' up');
   const mech = mechanism(fen, A, B);
-  const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position'].includes(m.kind));
-  const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
+  const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position', 'retreat'].includes(m.kind));
+  const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king', 'threat'].includes(m.kind));
   const cpA = A.cp != null ? A.cp : 0, cpB = B.cp != null ? B.cp : 0;
   const gap = { words: gapWords(cpA, cpB), pawns: Math.round((cpB - cpA) / 10) / 10, after: { mine: stateWords(cpA), better: stateWords(cpB) } };
   // in check, the three ways out is the lesson about how to think, so it joins the reason whenever it applies
@@ -435,20 +457,41 @@ function intentChoices(fen, uci) {
   if (keys.size < 5) { keys.add('develop'); keys.add('attack'); }
   return INTENTS.filter(x => keys.has(x.key));
 }
+// The coach's answer to the reason they gave. Every sentence has to be true for this move and this position: no
+// castling talk unless they castled, no "a piece falls" unless one does, no "it needed saving" unless it was attacked.
 function judgeIntent(key, cmp, tone) {
   if (!cmp) return '';
   const warm = tone === 'warm';
   const k = cmp.key, b = cmp.better.san, a = cmp.mine.san;
-  const timing = { careful: 'their threat came first', tactic: 'there was a tactic on the board', simple: 'you were ahead and could keep it simple', quiet: 'the position asked for something else', none: 'the position asked for something else' }[cmp.triggers ? cmp.triggers.verdict : 'none'] || 'the position asked for something else';
+  const mv = tryMove(load(cmp.fen), cmp.mine.uci);
+  const kingMove = mv && (/O-O/.test(mv.san) || mv.piece === 'k');
+  const v = cmp.triggers ? cmp.triggers.verdict : 'none';
+  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'retreat');
+  const falls = problem && ['guarded', 'ignored', 'hanging', 'fork', 'discovered', 'opened', 'loss', 'later'].includes(problem.kind);
+  // what decided this moment, in a clause that is true here
+  const tail = v === 'careful' ? 'their threat came first' + (falls ? ', and a piece falls if you look away' : '')
+    : v === 'tactic' ? 'there was a tactic on the board first'
+    : v === 'simple' ? 'you were ahead and could keep it simple'
+    : problem && problem.kind === 'retreat' ? 'nothing was attacking that ' + nm(mv.piece) + ', so the move cost time'
+    : falls ? problem.text
+    : b + ' was the stronger move, and the card shows why';
+  const here = 'Here, ' + tail + '.';
+  const wasAttacked = mv && att(load(cmp.fen), mv.from, other(mv.color)).length > 0;
   switch (key) {
-    case 'safety': return k === 'king' ? 'You were right to think about your king; ' + b + ' just does it better.' : (warm ? 'Worried about your king: I know that feeling, and it is a good instinct. But fear is a signal to look around, not an order to castle. ' : 'Wanting your king safe was a fair idea, and usually ' + a + ' is right. ') + 'Here ' + timing + ': a safe king does not help if a piece falls first.';
-    case 'attack': return k === 'king' || k === 'mate' ? 'Attacking was the idea, but your own king was the weak one here.' : 'Going for their king is your style, and it is not wrong in itself. Here, ' + timing + ', and ' + b + ' was the stronger way to use the moment.';
+    case 'safety':
+      if (k === 'king') return 'You were right to think about your king; ' + b + ' just does it better.';
+      if (kingMove) return (warm ? 'Worried about your king: I know that feeling, and it is a good instinct. But fear is a signal to look around, not an order to castle. ' : 'Wanting your king safe was a fair idea, and castling is usually right. ') + here;
+      return (warm ? 'Thinking about your king is a good instinct. ' : 'King safety is always worth a thought. ') + 'But ' + a + ' was not about the king, and ' + tail + '.';
+    case 'attack': return k === 'king' || k === 'mate' ? 'Attacking was the idea, but your own king was the weak one here.' : 'Going for their king is not wrong in itself. ' + here;
     case 'material': return k === 'guarded' ? 'Taking material is a good instinct, but this one was not free: ' + cmp.mech[0].text + '.' : k === 'missed-capture' ? 'Right idea, wrong piece: ' + b + ' was the capture that wins.' : 'Winning material was the plan; ' + b + ' does it with less risk.';
-    case 'save': return 'Saving the piece was necessary, but ' + b + ' saves it in a better way.';
-    case 'develop': return 'Getting pieces out is the right principle, but ' + timing + ', so principles had to wait one move.';
-    case 'push': return k === 'tempo' ? 'Pushing was the right idea; the order was the problem. Playing ' + b + ' first sends their piece to a worse square.' : 'Pushing gained space, but ' + timing + '.';
+    case 'save':
+      if (mv && !wasAttacked) return 'It was safe where it stood: nothing was attacking your ' + nm(mv.piece) + ' on ' + mv.from + ', so it didn\'t need saving yet. When you think a piece is in danger, name the move that would take it.';
+      return mv && cmp.better.uci.slice(0, 2) === mv.from ? 'Saving it was right; ' + b + ' is the better square.' : 'It was under attack, but ' + b + ' deals with that in a better way.';
+    case 'develop': return problem && problem.kind === 'retreat' ? 'Getting your pieces working is the right principle, but ' + a + ' moves a piece that was already out, and backwards.' : v === 'none' ? 'Getting pieces out is the right principle; here ' + b + ' does more.' : 'Getting pieces out is the right principle, but ' + tail + ', so principles had to wait one move.';
+    case 'push': return k === 'tempo' ? 'Pushing was the right idea; the order was the problem. Playing ' + b + ' first sends their piece to a worse square.' : 'Pushing for space is a good idea in itself. ' + here;
     case 'trade': return 'Trading was a reasonable idea, but ' + b + ' gets more out of the position.';
     case 'missed': return (warm ? 'Honest answer, and it stings, I know. ' : '') + 'That is the most common reason, and the fixable one: it is a scanning habit, not a talent problem.';
+    case 'own': return 'Thanks, that helps me see what you were looking at. ' + here;
     default: return (warm ? 'Playing on feel is fine; it is how you play. ' : '') + 'When a move just looks natural, that is the moment to run your scan before you play it.';
   }
 }
@@ -499,8 +542,9 @@ function lensFor(P, coach) {
   const ax = (P && P.ax) || [0, 0, 0, 0], L = (coach && coach.lesson) || {};
   return { think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
 }
-const FAMILY = { later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
+const FAMILY = { retreat: 'time', threat: 'order', later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
 const MEANING = {
+  time: { king: 'In the opening, time is the advantage: a move spent going backwards is a move they spend bringing pieces out.', squares: 'A central piece that nothing attacks is usually best left where it is.' },
   danger: { king: 'In sharp positions the first blow usually decides, and here they had it ready.', squares: 'One piece stopped doing its job, and everything around it came apart.' },
   chance: { king: 'When a free shot is there, take it: hesitating lets them off the hook.', squares: 'Material won cleanly is the most solid advantage there is.' },
   order: { king: 'Every move they spend retreating is a move your attack gains.', squares: 'Their pieces end up on bad squares, and pieces on bad squares tend to stay there.' },
@@ -508,6 +552,8 @@ const MEANING = {
   king: { king: 'An exposed king is what attackers dream of, and here it was yours.', squares: 'King safety is about structure: the pawns and pieces around the king are its walls.' }
 };
 const CUE = {
+  retreat: { pattern: 'Is the piece you want to move really attacked? If not, which other piece could use the move?', line: 'Before a retreat, list their threats against the piece. No threat: look for a move that improves another piece.' },
+  threat: { pattern: 'Pawn pushes that would hit one of their pieces next move.', line: 'Your pawn pushes, two moves deep: which one gains time on their pieces?' },
   later: { pattern: 'Where the line is heading, not just the next move: which of your pieces could get caught?', line: 'One move deeper than feels necessary: where does the line end?' },
   position: { pattern: 'How the position looks after the move: kings, pawns, and how much room each side\'s pieces have.', line: 'Compare the positions at the end of both lines, not just the material.' },
   ignored: { pattern: 'Your pieces that are attacked right now, before you think about anything else.', line: 'Their captures in the position as it is, before your own plan.' },
@@ -523,24 +569,25 @@ const CUE = {
   'check-answer': { pattern: 'A free square next to your king.', line: 'Every answer to the check (king moves, captures, blocks) before you calculate any.' },
   king: { pattern: 'Open lines and missing pawns around your king.', line: 'Their attackers against your defenders around the king.' }
 };
-function lessonCard(cmp, lens, intentKey) {
+function lessonCard(cmp, lens, intentKey, said) {
   if (!cmp) return null;
   lens = lens || { think: 'pattern', lead: 'squares', tone: 'steady' };
-  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'position');
-  const answer = cmp.mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
+  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'position' || m.kind === 'retreat');
+  const answer = cmp.mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king', 'threat'].includes(m.kind));
   const how = cmp.mech.find(m => m.kind === 'check-answer' && m !== answer);
   const known = !!(problem || answer);
   const fam = FAMILY[cmp.key] || (cmp.key === 'later' ? 'danger' : null);
   const rows = [];
-  if (intentKey) rows.push({ h: 'Your reason', p: judgeIntent(intentKey, cmp, lens.tone) });
-  const told = problem && (problem.kind === 'loss' || problem.kind === 'later' || problem.kind === 'position');
+  // in their own words: say back what they said, so they can see it was heard (and which reason it was taken as)
+  if (intentKey) rows.push({ h: 'Your reason', p: (said ? 'You said: "' + (said.length > 90 ? said.slice(0, 88) + '…' : said) + '". ' : '') + judgeIntent(intentKey, cmp, lens.tone) });
+  const told = problem && (problem.kind === 'loss' || problem.kind === 'later' || problem.kind === 'position' || problem.kind === 'retreat');
   const sameStory = cmp.mine.text && cmp.mine.text === cmp.better.text;
   const plainMine = 'It leaves you ' + cmp.gap.after.mine + '. The engine\'s line: ' + cmp.mine.line + '.', plainBetter = 'It keeps you ' + cmp.gap.after.better + '. The line: ' + cmp.better.line + '.';
   rows.push({ h: 'Your move, ' + cmp.mine.san, p: !known ? plainMine : [problem ? cap(problem.text) + '.' : '', told || sameStory ? '' : cmp.mine.text].filter(Boolean).join(' ') || plainMine });
   const bStory = !answer && !sameStory && cmp.better.text && !/^Their best answer/.test(cmp.better.text) ? (cmp.better.story && cmp.better.story.net < 0 ? 'Even the best move costs something here: ' + lc(cmp.better.text) : cmp.better.text) : '';
   rows.push({ h: 'Better, ' + cmp.better.san, p: !known ? plainBetter : [answer ? cap(answer.text) + '.' : '', how ? cap(how.text) + '.' : '', bStory].filter(Boolean).join(' ') || plainBetter });
   if (!known) rows.push({ h: 'Honestly', p: 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
-  if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) ? ' ' + MEANING[fam][lens.lead] : '') });
+  if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) && (fam !== 'time' || (problem && problem.opening)) ? ' ' + MEANING[fam][lens.lead] : '') });
   if (cmp.triggers && cmp.triggers.say && ['tactic', 'careful', 'simple'].includes(cmp.triggers.verdict) && fam !== 'order') rows.push({ h: 'Tactic or keep it simple?', p: cmp.triggers.say });
   if (known) {
     const cue = CUE[cmp.key] || CUE.loss;

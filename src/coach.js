@@ -33,6 +33,15 @@ try {
     GPUAdapter.prototype.__clLost = true;
   }
 } catch (e) { }
+// what this device has shown: graphics models that crashed here (cleared once one works), and ones that have worked
+const crashedHere = () => LS.get('coachCrashed', {}) || {};
+const workedHere = () => LS.get('coachOk', {}) || {};
+function markModel(id, ok) {
+  const c = crashedHere(), w = workedHere();
+  if (ok) { if (w[id] && !c[id]) return; delete c[id]; w[id] = Date.now(); } else c[id] = Date.now();
+  LS.set('coachCrashed', c); LS.set('coachOk', w);
+}
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform || ''));
 function coachDiag(ev) { const d = LS.get('coachDiag', []) || []; d.push(ev); LS.set('coachDiag', d.slice(-5)); }
 function diagText() {
   return (LS.get('coachDiag', []) || []).map(d => [d.at, d.model, d.phase, 'prompt about ' + d.tokens + ' tokens', d.retry ? 'retry with lighter settings' : 'first try', d.lost ? 'device lost: ' + (d.lost.reason || '?') + (d.lost.message ? ' "' + d.lost.message + '"' : '') : 'no device-lost report', 'error: ' + d.err, d.gpu, d.ua].filter(Boolean).join(' | ')).join('\n\n');
@@ -149,9 +158,16 @@ async function coachDevice() {
   const apple = /apple/.test(gpuName) && !mobile;
   const f16 = ad.features && ad.features.has('shader-f16');
   const bigBuf = (ad.limits.maxBufferSize || 0) >= 2 ** 30;
-  const pick = mobile ? (mem >= 8 ? 'Qwen3-1.7B' : 'Llama-3.2-1B-Instruct')
+  let pick = mobile ? (mem >= 8 ? 'Qwen3-1.7B' : 'Llama-3.2-1B-Instruct')
     : mem < 4 ? 'Llama-3.2-1B-Instruct' : mem < 8 ? 'Qwen3-1.7B' : (discrete || apple) && bigBuf ? 'Qwen3-4B' : 'Qwen3-1.7B';
-  return { gpu: true, mobile, mem, f16, pick, gpuName, discrete, apple, maxBuf: ad.limits.maxBufferSize, maxBind: ad.limits.maxStorageBufferBindingSize };
+  // iPhone Safari gives a web page little graphics memory, and when a GPU job fails WebKit destroys the device: Llama
+  // 3.2 1B has crashed reading its first prompt on the iPhones we know of. iPhones start on Tiny (processor), which
+  // works there, unless a graphics model has already worked on this one.
+  const ok = workedHere(), cr = crashedHere();
+  if (isIOS()) { const w = COACH_MODELS.filter(m => !m.cpu && ok[m.id] && !cr[m.id]).pop(); pick = w ? w.id : CPU_MODEL.id; }
+  // never recommend a model that crashed on this device: step down to the next one
+  let k = COACH_MODELS.findIndex(m => m.id === pick); while (k > 0 && cr[COACH_MODELS[k].id]) k--; pick = COACH_MODELS[Math.max(0, k)].id;
+  return { gpu: true, mobile, ios: isIOS(), mem, f16, pick, gpuName, discrete, apple, maxBuf: ad.limits.maxBufferSize, maxBind: ad.limits.maxStorageBufferBindingSize };
 }
 const mlcId = (m, f16) => m.id + '-' + (f16 ? 'q4f16_1' : 'q4f32_1') + '-MLC';
 // Phones get a 2048-token context (half the default): a smaller memory cache for the graphics chip, and the prompt
@@ -208,11 +224,12 @@ async function makeGpuEngine(webllm, id, dev, onProgress) {
       const inner = w.onmessage; eng.__notes = [];
       w.onmessage = ev => { const m = ev.data; if (m && m.cl) { if (m.cl === 'lost') COACH.lost = { at: Date.now(), reason: m.reason, message: m.message }; else eng.__notes.forEach(f => f(m)); return; } inner(ev); };
       const died = new Promise((_, rej) => { w.onerror = e => { if (e && e.preventDefault) e.preventDefault(); rej(new Error('worker: ' + ((e && e.message) || 'the model worker could not start'))); }; });
+      COACH.loadingWorker = w;
       await Promise.race([eng.reload(id, chatOptsFor(dev)), died]);
-      eng.__worker = w; COACH.worker = true;
+      COACH.loadingWorker = null; eng.__worker = w; COACH.worker = true;
       return eng;
     } catch (e) {
-      try { w && w.terminate(); } catch (e2) { }
+      COACH.loadingWorker = null; try { w && w.terminate(); } catch (e2) { }
       // the model itself may not fit: let the caller try a smaller one. Anything else (the worker or its
       // import failed): run on the page instead, and remember that for next time.
       if (!/^worker:/.test(e.message || '') && !/import|module|Worker/i.test(e.message || '')) throw e;
@@ -228,6 +245,7 @@ function capEngine(eng, n) {
 }
 function dropEngine(eng) {
   if (!eng) return Promise.resolve();
+  COACH.gen = (COACH.gen || 0) + 1; // a reply still running on this engine knows it was ended on purpose
   if (eng.cpu) { try { return Promise.resolve(eng.cpu.exit && eng.cpu.exit()).catch(() => { }); } catch (e) { return Promise.resolve(); } }
   if (eng.__worker) { try { eng.__worker.terminate(); } catch (e) { } return Promise.resolve(); } // instant, and frees the graphics memory
   return eng.unload ? Promise.race([eng.unload().catch(() => { }), new Promise(r => setTimeout(r, 3000))]) : Promise.resolve();
@@ -253,13 +271,25 @@ async function wakeCpu(note) {
   }
   renderCoach();
 }
+// Waking takes a moment before anything shows (checking the graphics chip), so a second tap used to start a second
+// load: two models at once, which no phone has memory for. One wake at a time, and the tap shows straight away.
 async function wakeCoach(modelId) {
-  if (COACH.status === 'loading') return;
+  if (COACH.waking || COACH.status === 'loading') return;
+  COACH.waking = true; const was = COACH.status;
+  try {
+    if (COACH.busy) { COACH.msg = 'Switching once this reply is finished…'; updCoachStatus(); await waitIdle(180e3); }
+    COACH.status = 'loading'; COACH.msg = 'Checking this device…'; renderCoach();
+    return await wakeCoach0(modelId, was);
+  } finally { COACH.waking = false; }
+}
+const waitIdle = ms => new Promise(res => { const t0 = Date.now(), f = () => (!COACH.busy || Date.now() - t0 > ms) ? res() : setTimeout(f, 250); f(); });
+async function wakeCoach0(modelId, was) {
   if (modelId === CPU_MODEL.id) return wakeCpu();
   const dev = await coachDevice();
+  if (!modelId && dev.pick === CPU_MODEL.id) return wakeCpu(dev.ios && !Object.keys(crashedHere()).length ? 'On iPhones the graphics models often crash (Safari gives web pages little graphics memory), so this starts on Tiny, which runs on the processor. You can still try Small below.' : 'The graphics models crashed on this device before, so this starts on Tiny, which runs on the processor.');
   if (!dev.gpu) return wakeCpu('This browser has no WebGPU (common inside apps like Instagram, Messenger or Discord, on iPhones before iOS 26, and in Firefox), so your coach runs on the processor instead: slower replies. For the faster version, open Chess Lens in Chrome, Edge or Safari directly.');
   const order = COACH_MODELS.map(m => m.id); let i = order.indexOf(modelId || dev.pick);
-  COACH.status = 'loading'; COACH.dev = dev; COACH.compact = !!LS.get('coachGpuBad', null); renderCoach();
+  COACH.dev = dev; COACH.compact = !!LS.get('coachGpuBad', null); renderCoach();
   let webllm;
   try { webllm = await import(WEBLLM_URL); }
   catch (e) { COACH.status = 'builtin'; COACH.msg = 'Could not load the in-browser AI engine (' + e.message + '). Using the built-in coach.'; renderCoach(); return; }
@@ -283,8 +313,22 @@ async function wakeCoach(modelId) {
 }
 
 
+// A model that stops answering must never leave the coach busy (Send would do nothing, forever). iPhone Safari's
+// WebGPU can wait on its queue indefinitely without reporting anything (WebKit bug 311598). So every wait has a
+// limit: long for the first word (the model reads the whole prompt first), shorter between words. Time spent with
+// the page in the background doesn't count: the phone pauses the work then.
+let hiddenAt = 0; document.addEventListener('visibilitychange', () => { hiddenAt = Date.now(); });
+function untilAnswer(p, ms, what) {
+  let t; const lim = ms * (COACH.stallScale || 1);
+  const out = new Promise((_, rej) => { const arm = () => { t = setTimeout(() => document.hidden || Date.now() - hiddenAt < lim ? arm() : rej(new Error('stalled: no answer from the model for ' + Math.round(lim / 1000) + ' s (' + what + ')')), lim); }; arm(); });
+  return Promise.race([p, out]).finally(() => clearTimeout(t));
+}
+function guarded(stream, firstMs, gapMs) {
+  const it = stream[Symbol.asyncIterator](); let first = true;
+  return { [Symbol.asyncIterator]() { return this; }, async next() { const r = await untilAnswer(it.next(), first ? firstMs : gapMs, first ? 'reading the prompt' : 'writing'); first = false; return r; } };
+}
 // WebLLM errors that mean the model is gone (the GPU device was lost and the runtime disposed), not a bad request
-const deadEngine = e => /dispos|device (?:was )?lost|devicelost|not loaded|destroyed|instance/i.test(String(e && (e.name + ' ' + e.message) || e));
+const deadEngine = e => /dispos|device (?:was )?lost|devicelost|not loaded|destroyed|instance|stalled/i.test(String(e && (e.name + ' ' + e.message) || e));
 async function reviveGpu(name) {
   const m = COACH.model; if (!m || m.cpu) throw new Error('no graphics model to restart');
   const old = COACH.engine; COACH.engine = null; COACH.convo = null;
@@ -294,7 +338,10 @@ async function reviveGpu(name) {
   const dev = await coachDevice(); if (!dev.gpu) throw new Error('WebGPU is not available right now');
   COACH.dev = dev;
   const webllm = await import(WEBLLM_URL);
-  COACH.engine = await makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); });
+  // loading from this device's cache takes seconds; a load that never finishes must not hold the coach forever
+  let tm; const hung = new Promise((_, rej) => { tm = setTimeout(() => { try { COACH.loadingWorker && COACH.loadingWorker.terminate(); } catch (e) { } rej(new Error('the restart did not finish')); }, 120e3 * (COACH.stallScale || 1)); });
+  try { COACH.engine = await Promise.race([makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); }), hung]); }
+  finally { clearTimeout(tm); }
   // after a crash, smaller batches still, on any device
   COACH.capped = await capEngine(COACH.engine, dev.mobile ? 16 : 64);
   COACH.msg = ''; updCoachStatus();
@@ -721,10 +768,16 @@ function sizeAdvice() {
   if (o.tps < 7 && down && !down.cpu) return 'Replies are slow on this device (about ' + Math.round(o.tps * 0.75) + ' words a second). ' + down.label.split(',')[0] + ' would be quicker: pick it below.';
   return '';
 }
+// While the coach is still answering, what you send waits its turn (shown under the chat) instead of being dropped.
 async function coachSay(text, opening) {
-  const tc = theCoach(); if (!tc || COACH.busy) return;
+  const tc = theCoach(); if (!tc) return;
+  if (COACH.busy) { if (text && !opening) { (COACH.queue = COACH.queue || []).push({ text, context: COACH.context || null }); COACH.context = null; renderCoachLog(); } return; }
   COACH.busy = true;
-  try { await coachSay0(tc, text, opening); } finally { COACH.busy = false; renderCoachLog(); }
+  try { await coachSay0(tc, text, opening); }
+  finally {
+    COACH.busy = false; const next = (COACH.queue || []).shift(); renderCoachLog();
+    if (next) { COACH.context = next.context; coachSay(next.text); }
+  }
 }
 async function coachSay0(tc, text, opening) {
   const s = coachState();
@@ -771,7 +824,7 @@ async function coachSay0(tc, text, opening) {
   renderCoachLog();
   let finish = null;
   for (let attempt = 0; ; attempt++) {
-  let got = 0, promptChars = 0; finish = null;
+  let got = 0, promptChars = 0, gen = COACH.gen; finish = null;
   try {
     if (COACH.status === 'ready' && COACH.engine) {
       entry.text = '';
@@ -787,7 +840,9 @@ async function coachSay0(tc, text, opening) {
       if (!cpu) req.stream_options = { include_usage: true };
       const t0 = performance.now(); let tFirst = 0, raw = '', usage = null; COACH.hiddenDuring = document.hidden;
       const onVis = () => { if (document.hidden) COACH.hiddenDuring = true; }; document.addEventListener('visibilitychange', onVis);
-      const chunks = cpu ? await COACH.engine.cpu.createChatCompletion(req) : await COACH.engine.chat.completions.create(req);
+      gen = COACH.gen;
+      const firstMs = cpu ? 300e3 : COACH.dev && COACH.dev.mobile ? 150e3 : 120e3, gapMs = cpu ? 90e3 : 60e3;
+      const chunks = guarded(await untilAnswer(cpu ? COACH.engine.cpu.createChatCompletion(req) : COACH.engine.chat.completions.create(req), firstMs, 'starting'), firstMs, gapMs);
       for await (const ch of chunks) {
         const c0 = ch.choices && ch.choices[0], t = (c0 && c0.delta && c0.delta.content) || '';
         if (t) { if (!tFirst) tFirst = performance.now(); got++; raw += t; entry.text = raw; updLastBubble(raw); }
@@ -798,18 +853,27 @@ async function coachSay0(tc, text, opening) {
       document.removeEventListener('visibilitychange', onVis);
       cv.msgs.push(userMsg, { role: 'assistant', content: raw });
       noteSpeed(usage, t0, tFirst, performance.now(), got, cv);
-      if (COACH.model && !COACH.model.cpu && LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); // it works here after all
+      if (COACH.model && !COACH.model.cpu) { markModel(COACH.model.id, true); if (LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); } // it works here
     } else entry.text = builtinReply(tc.c, B, text);
     break;
   } catch (e0) {
     let e = e0;
-    const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e);
-    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? 'batches ' + (COACH.capped ? 'split' : 'not split') + ', f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
+    // the model was switched or restarted while this reply ran: not a crash, just finish with the built-in coach
+    if (gen !== COACH.gen) { entry.text = entry.text || builtinReply(tc.c, B, text); break; }
+    const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e), stalled = /stalled/.test(String(e && e.message));
+    // the processor model stopped answering: end it, so the next reply doesn't queue behind it forever
+    if (!gpu && stalled) { const old = COACH.engine; COACH.engine = null; dropEngine(old); COACH.status = 'builtin'; COACH.msg = 'The processor model stopped answering. Tap Wake to start it again.'; renderCoach(); }
+    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? (COACH.worker ? 'in a worker' : 'on the page') + ', batches ' + (COACH.capped ? 'split' : 'not split') + ', f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
     // the graphics device was lost (on phones, usually memory): restart from the cached files with lighter settings
     // (shorter prompt, smaller context) and try the same reply once more
-    if (dead && attempt === 0) { COACH.compact = true; entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
-    if (dead) { COACH.engine = null; COACH.status = 'builtin'; COACH.msg = ''; LS.set('coachGpuBad', { model: COACH.model.id, at: Date.now() }); }
-    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model ' + (dead ? 'crashed on this device\'s graphics chip and didn\'t recover, even with lighter settings. "Crash details" under Status above say why; you can tap Wake to try again, or pick Tiny (processor).' : 'stopped (' + String(e.message || e).slice(0, 100) + ').') + ' This reply came from the built-in coach.)';
+    // One restart with lighter settings, unless this is a phone where the model has never worked: there a crash on
+    // the first prompt means it doesn't fit, and restarting only costs another minute before the same crash.
+    const neverHere = COACH.dev && COACH.dev.mobile && !workedHere()[COACH.model.id];
+    if (dead && attempt === 0 && !neverHere) { COACH.compact = true; entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
+    const short = dead ? COACH.model.label.split(' (')[0] : '';
+    if (dead) { const old = COACH.engine; COACH.engine = null; dropEngine(old); COACH.status = 'builtin'; COACH.msg = ''; LS.set('coachGpuBad', { model: COACH.model.id, at: Date.now() }); markModel(COACH.model.id, false); }
+    const phone = COACH.dev && COACH.dev.mobile;
+    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model ' + (dead ? '(' + short + ') ' + (stalled ? 'stopped answering' : 'crashed') + ' on this ' + (phone ? 'phone' : 'device') + '\'s graphics chip' + (neverHere ? '' : ', even after a restart with lighter settings') + ', so this reply came from the built-in coach. ' + (phone ? 'Phones give web pages only a little graphics memory. Tiny runs on the processor instead: slower, but it doesn\'t crash this way. Tap "Use Tiny" above.' : '"Crash details" above say why. You can tap Wake to try again, or use Tiny (processor).') + ')' : 'stopped (' + String(e.message || e).slice(0, 100) + '). This reply came from the built-in coach.)');
     if (dead) renderCoach();
     break;
   }
@@ -837,6 +901,12 @@ async function coachSay0(tc, text, opening) {
 }
 
 /* ---- the Coach view ---- */
+// the "recommended" choice says which model it means on this device, once the graphics check has run
+function recLabel() {
+  const d = COACH.devInfo; if (!d) return 'Pick for this device (recommended)';
+  const m = d.gpu ? COACH_MODELS.find(x => x.id === d.pick) : CPU_MODEL;
+  return 'Pick for this device (recommended): ' + (m ? m.label.split(' (')[0] : 'Tiny');
+}
 function updCoachStatus() { const el = $('#coachStatus'); if (el) el.textContent = COACH.msg || speedNote(); const a = $('#coachAdvice'); if (a) { const t = sizeAdvice(); a.textContent = t; a.hidden = !t; } }
 function updLastBubble(t) { const els = document.querySelectorAll('#coachLog .msg.co .tx'); const el = els[els.length - 1]; if (el) el.textContent = t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/\*\*/g, '').trimStart(); }
 function renderCoachLog() {
@@ -844,9 +914,10 @@ function renderCoachLog() {
   const s = coachState(), tc = theCoach();
   log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? cardHTML(m.card) : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
   log.querySelectorAll('.board.cb').forEach(el => { const m = s.chat[+el.dataset.i]; const b = Board(el); b.set(m.show.fen, { orient: m.show.orient, arrows: m.show.arrows }); });
+  // what you sent while the coach was still answering: it goes next
+  if ((COACH.queue || []).length) log.insertAdjacentHTML('beforeend', COACH.queue.map(q => '<div class="msg me"><div class="who">You</div><div class="tx">' + esc(q.text) + '</div><p class="note">Sends when ' + esc(tc ? tc.c.name : 'your coach') + ' finishes.</p></div>').join(''));
   log.scrollTop = log.scrollHeight;
-  const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
-  const nw = $('#coachNew'); if (nw) nw.hidden = !s.chat.some(m => m.who === 'me');
+  const nw = $('#coachNew'); if (nw) nw.hidden = COACH.busy || !s.chat.some(m => m.who === 'me');
 }
 function readHTML(s, c) {
   const P = s.player; if (!P) return '';
@@ -874,8 +945,8 @@ function renderCoach() {
     '<div class="card"><p class="note"><b>Status:</b> ' + esc(status) + ' <span id="coachStatus">' + esc(COACH.msg || speedNote()) + '</span></p>' +
     '<p class="note" id="coachAdvice"' + (sizeAdvice() ? '' : ' hidden') + '>' + esc(sizeAdvice()) + '</p>' +
     (COACH.status === 'ready' ? '<details><summary class="note">Change model</summary><div class="row"><select id="coachModel" style="max-width:340px">' + COACH_MODELS.map(m => '<option value="' + m.id + '"' + (COACH.model && COACH.model.id === m.id ? ' selected' : '') + '>' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Switch</button></div><p class="note">A model you have used before loads from this device; a new one downloads once.</p></details>' : '') +
-    (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">Pick for this device (recommended)</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
-    (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Waking it now uses lighter settings; if it still crashes, pick Tiny (processor): slower, but it doesn\'t use the graphics chip.</p>' : '') +
+    (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">' + esc(recLabel()) + '</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label + (crashedHere()[m.id] ? ' (crashed on this device)' : '')) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
+    (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Tiny runs on the processor instead: slower, but it doesn\'t use the graphics chip.</p><div class="row"><button type="button" class="go" id="coachUseCpu">Use Tiny</button></div>' : '') +
     (diag ? '<details><summary class="note">Crash details</summary><pre id="coachDiagTx" style="white-space:pre-wrap;font-size:12px;user-select:text">' + esc(diagText()) + '</pre><button type="button" class="alt" id="coachDiagCopy">Copy crash details</button></details>' : '') +
     '</div>' +
     reviewEntryHTML(c) + playSetupHTML(c) + readHTML(s, c) +
@@ -896,7 +967,9 @@ function renderCoach() {
   }
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
   coachBadge(); wirePlaySetup(); wireReviewEntry();
-  const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);
+  const w = $('#coachWake'); if (w) w.onclick = () => { const sel = $('#coachModel'); wakeCoach((sel && sel.value) || null); };
+  const uc = $('#coachUseCpu'); if (uc) uc.onclick = () => wakeCoach(CPU_MODEL.id);
+  if (!COACH.devInfo && !COACH.devProbe) COACH.devProbe = coachDevice().then(d => { COACH.devInfo = d; const o = document.querySelector('#coachModel option[value=""]'); if (o) o.textContent = recLabel(); }).catch(() => { });
   const bi = $('#coachBuiltin'); if (bi) bi.onclick = () => { COACH.status = 'builtin'; COACH.msg = ''; renderCoach(); };
   const send = () => { const v = $('#coachIn').value.trim(); if (!v) return; $('#coachIn').value = ''; if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(v); };
   $('#coachSend').onclick = send;

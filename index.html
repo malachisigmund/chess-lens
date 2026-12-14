@@ -4818,6 +4818,36 @@ function materialAfter(fen, pv, n) {
 // rather than a bare list of moves. Built from the board only: captures and recaptures, sacrifices, checks,
 // new threats, and what the move does (intents).
 const INTENT_WORDS = { attack: 'bringing a piece toward the king', initiative: 'seizing the initiative', risk: 'sharpening the game', prophylaxis: 'a quiet move that stops the opponent\'s idea', structure: 'fixing the pawn structure', space: 'gaining space', activity: 'activating a piece', simplify: 'trading down', safety: 'making the king safe', tension: 'keeping the tension' };
+// Two board facts a line note can state with confidence:
+// pinAt: the bishop, rook or queen on s pins an enemy piece to a more valuable one behind it (the king or queen
+// counts, a rook behind a minor too), e.g. a bishop on g4 pinning a knight on f3 to the queen on d1.
+const DIRS = { b: [[1, 1], [1, -1], [-1, 1], [-1, -1]], r: [[1, 0], [-1, 0], [0, 1], [0, -1]] }; DIRS.q = DIRS.b.concat(DIRS.r);
+const sqAt = (f, r) => f >= 0 && f < 8 && r >= 0 && r < 8 ? 'abcdefgh'[f] + (r + 1) : null;
+function pinAt(ch, s) {
+  const p = ch.get(s); if (!p || !DIRS[p.type]) return null;
+  const f0 = s.charCodeAt(0) - 97, r0 = +s[1] - 1;
+  for (const [df, dr] of DIRS[p.type]) {
+    let f = f0 + df, r = r0 + dr, first = null;
+    for (let t = sqAt(f, r); t; f += df, r += dr, t = sqAt(f, r)) {
+      const q = ch.get(t); if (!q) continue;
+      if (q.color === p.color) break;
+      if (!first) { first = { sq: t, type: q.type }; if (q.type === 'k') break; continue; }
+      const worth = q.type === 'k' ? 99 : VAL[q.type];
+      if (first.type !== 'p' && worth > VAL[first.type] && (q.type === 'k' || worth > VAL[p.type])) return { pinned: first, behind: { sq: t, type: q.type } };
+      break;
+    }
+  }
+  return null;
+}
+// pawnThreat: the pawn on s can step forward next move onto a square that hits an enemy piece (not a pawn),
+// e.g. f2-f4 preparing f5 against a queen on g6.
+function pawnThreat(ch, s) {
+  const p = ch.get(s); if (!p || p.type !== 'p') return null;
+  const d = p.color === 'w' ? 1 : -1, f = s.charCodeAt(0) - 97, r = +s[1] - 1, to = sqAt(f, r + d);
+  if (!to || ch.get(to) || r + d === 0 || r + d === 7) return null;
+  const hit = [-1, 1].map(df => sqAt(f + df, r + 2 * d)).filter(Boolean).map(t => ({ sq: t, q: ch.get(t) })).filter(x => x.q && x.q.color !== p.color && x.q.type !== 'p' && x.q.type !== 'k').sort((a, b) => VAL[b.q.type] - VAL[a.q.type]);
+  return hit.length ? { push: to, target: { sq: hit[0].sq, type: hit[0].q.type } } : null;
+}
 function annotateLine(fen, pv, max) {
   const ch = load(fen); if (!ch || !pv || !pv.length) return '';
   let n = +fen.split(' ')[5] || 1; const parts = [];
@@ -4841,12 +4871,15 @@ function annotateLine(fen, pv, max) {
     // a quiet move's purpose, only where it can be read off the board with confidence; otherwise no note at all
     // (a wrong reason is worse than none)
     if (!note && /O-O/.test(m.san)) note = 'castling the king to safety';
+    // a pin or a pawn threat is a fact on the board: it beats a guess at the move's purpose
+    if (!note) { const pn = pinAt(ch, m.to); if (pn) note = 'pinning the ' + NAME[pn.pinned.type] + ' on ' + pn.pinned.sq + ' to the ' + NAME[pn.behind.type] + (pn.behind.type === 'k' ? '' : ' on ' + pn.behind.sq); }
+    if (!note && m.piece === 'p') { const pt = pawnThreat(ch, m.to); if (pt) note = 'preparing ' + pt.push + ', which would hit the ' + NAME[pt.target.type] + ' on ' + pt.target.sq; }
     if (!note && typeof C.intents === 'function') {
       const it = C.intents(before, u);
       if (it) {
         const z = C.zIntent ? C.zIntent(it.x) : it.x, top = Object.entries(z).sort((a, b) => b[1] - a[1])[0], k = top && top[1] > 0.8 ? top[0] : null;
         const dev = (m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8');
-        if (k === 'attack') note = 'bringing a piece toward the king';
+        if (k === 'attack') note = m.piece === 'p' ? 'pushing toward the king' : 'bringing the ' + NAME[m.piece] + ' toward the king';
         else if (k === 'safety' && m.piece === 'k') note = 'tucking the king away';
         else if (k === 'simplify' && m.piece === 'q' && it.x.simplify >= 0.6) note = 'offering a queen trade';
         else if (dev) note = 'developing the ' + NAME[m.piece];
@@ -4939,7 +4972,7 @@ function explainAttempt(fen, attempt, after, bestLine, prevMove) {
   return res;
 }
 
-Object.assign(C, { AXIS_SPEC, isMessy, annotateLine, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
+Object.assign(C, { AXIS_SPEC, isMessy, annotateLine, pinAt, pawnThreat, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* Chess Lens core, part 3: move intents, swappable style layers, the chess personality test,
@@ -5774,6 +5807,26 @@ function mechanism(fen, mine, better) {
   if (c0.inCheck() && b0 && !a0.captured && a0.piece !== 'k' && b0.piece === 'k') fix.push({ kind: 'check-answer', text: 'there are three ways out of a check: move the king, take the checking piece, or block. ' + better.san + ' moves the king, and blocking with ' + mine.san + ' puts a piece on a square where it gets attacked' });
   if (!fix.length && b0 && (/\+/.test(b0.san) || b0.captured) && B.deep.net > A.deep.net) fix.push({ kind: 'fix', text: 'with ' + better.san + ' you start with a forcing move, and the line runs ' + C.annotateLine(fen, B.deep.moves.slice(0, 5), 5) });
   if (A && B && A.F[me].kingDanger - B.F[me].kingDanger >= 12) fix.push({ kind: 'king', text: 'your king ends up much more exposed after ' + mine.san + ' than after ' + better.san });
+  // a piece pulled back when nothing attacked it: a move spent going backwards (worse in the opening, while they
+  // are still bringing pieces out), and sometimes it walks into a pin
+  const gapCp = (better.cp != null ? better.cp : 0) - (mine.cp != null ? mine.cp : 0);
+  if (!out.length && a0 && !a0.captured && 'nbq'.includes(a0.piece) && !/\+/.test(a0.san) && gapCp >= 80 && b0 && b0.from !== a0.from) {
+    const back = me === 'w' ? +a0.to[1] < +a0.from[1] : +a0.to[1] > +a0.from[1];
+    if (back && !att(c0, a0.from, op).length) {
+      const home = op === 'w' ? ['b1', 'g1', 'c1', 'f1'] : ['b8', 'g8', 'c8', 'f8'];
+      const undev = home.filter(h => { const q = c0.get(h); return q && q.color === op && (q.type === 'n' || q.type === 'b'); }).length;
+      let pin = '';
+      if (r && r.who === op) { const c2 = load(c1.fen()); if (tryMove(c2, r.from + r.to)) { const pn = C.pinAt(c2, r.to); if (pn && pn.pinned.sq === a0.to) pin = ', and after ' + r.san + ' it is pinned to your ' + nm(pn.behind.type); } }
+      // only where losing the move is the point: the opening while they are still developing, or a retreat into a pin
+      // (later on, a knight going back is often just a regrouping, and calling it wasted would be a guess)
+      const opening = (+fen.split(' ')[5] || 1) <= 12 && undev >= 1;
+      if (opening || pin) out.push({ kind: 'retreat', opening, text: 'your ' + nm(a0.piece) + ' on ' + a0.from + ' was not under attack, so ' + mine.san + ' spends a move going backwards' + (opening && undev >= 2 ? ' while they still have pieces to bring out' : '') + pin });
+    }
+  }
+  if (b0 && b0.piece === 'p' && !b0.captured && !fix.some(f => f.kind !== 'position')) {
+    const cb = load(fen); tryMove(cb, better.uci); const pt = C.pawnThreat(cb, b0.to);
+    if (pt) fix.push({ kind: 'threat', text: (out.some(o => o.kind === 'retreat') ? 'with ' + better.san + ' your ' + nm(a0.piece) + ' stays on ' + a0.from + ', and you threaten ' : 'with ' + better.san + ' you threaten ') + pt.push + ' next, which would hit their ' + nm(pt.target.type) + ' on ' + pt.target.sq + ': they have to spend time on it' });
+  }
   // no material in it: the difference is in the position the two lines leave
   if (!out.length && !fix.length && A.deep.net === B.deep.net) {
     const fa = A.Fd[me], fb = B.Fd[me], oa = A.Fd[op], ob = B.Fd[op], bits = [];
@@ -5812,6 +5865,8 @@ function stateWords(cp) {
 
 /* ---- habits, worded two ways: for players who go by feel (pattern) and for players who calculate (line) ---- */
 const HABITS = {
+  retreat: { pattern: 'Before pulling a piece back, check it is really attacked. If it is not, use the move to bring another piece in.', line: 'Before a retreat, calculate what they actually threaten against that piece; if nothing, spend the move on a piece that is not playing yet.' },
+  threat: { pattern: 'Look for pawn moves that threaten to hit their pieces: they gain space and time together.', line: 'Put quiet moves that prepare a threat on your candidate list, not only captures and checks.' },
   later: { pattern: 'When a move feels fine, picture two moves further: where could your pieces get trapped or overloaded?', line: 'Calculate one move deeper than feels necessary before a move that looks safe.' },
   position: { pattern: 'When nothing is hanging, choose the move that leaves your pieces happier and your king safer.', line: 'When no tactic decides, compare the positions each candidate leaves: king safety, pawns, piece activity.' },
   ignored: { pattern: 'Before every move, look at what of yours is attacked right now. Save it, defend it, or have a bigger threat ready.', line: 'Start every move by listing their captures in the current position; answer them before your own plan.' },
@@ -5845,8 +5900,8 @@ function compareMoves(fen, mine, better, opts) {
   // a material gain that is less than the better move wins: say 'only', so the reader sees why it still cost
   if (A.story && B.story && A.story.net > 0 && B.story.net > A.story.net) A.text = A.text.replace('you come out ' + matSay(A.story.net) + ' up', 'you come out only ' + matSay(A.story.net) + ' up');
   const mech = mechanism(fen, A, B);
-  const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position'].includes(m.kind));
-  const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
+  const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position', 'retreat'].includes(m.kind));
+  const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king', 'threat'].includes(m.kind));
   const cpA = A.cp != null ? A.cp : 0, cpB = B.cp != null ? B.cp : 0;
   const gap = { words: gapWords(cpA, cpB), pawns: Math.round((cpB - cpA) / 10) / 10, after: { mine: stateWords(cpA), better: stateWords(cpB) } };
   // in check, the three ways out is the lesson about how to think, so it joins the reason whenever it applies
@@ -5992,20 +6047,41 @@ function intentChoices(fen, uci) {
   if (keys.size < 5) { keys.add('develop'); keys.add('attack'); }
   return INTENTS.filter(x => keys.has(x.key));
 }
+// The coach's answer to the reason they gave. Every sentence has to be true for this move and this position: no
+// castling talk unless they castled, no "a piece falls" unless one does, no "it needed saving" unless it was attacked.
 function judgeIntent(key, cmp, tone) {
   if (!cmp) return '';
   const warm = tone === 'warm';
   const k = cmp.key, b = cmp.better.san, a = cmp.mine.san;
-  const timing = { careful: 'their threat came first', tactic: 'there was a tactic on the board', simple: 'you were ahead and could keep it simple', quiet: 'the position asked for something else', none: 'the position asked for something else' }[cmp.triggers ? cmp.triggers.verdict : 'none'] || 'the position asked for something else';
+  const mv = tryMove(load(cmp.fen), cmp.mine.uci);
+  const kingMove = mv && (/O-O/.test(mv.san) || mv.piece === 'k');
+  const v = cmp.triggers ? cmp.triggers.verdict : 'none';
+  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'retreat');
+  const falls = problem && ['guarded', 'ignored', 'hanging', 'fork', 'discovered', 'opened', 'loss', 'later'].includes(problem.kind);
+  // what decided this moment, in a clause that is true here
+  const tail = v === 'careful' ? 'their threat came first' + (falls ? ', and a piece falls if you look away' : '')
+    : v === 'tactic' ? 'there was a tactic on the board first'
+    : v === 'simple' ? 'you were ahead and could keep it simple'
+    : problem && problem.kind === 'retreat' ? 'nothing was attacking that ' + nm(mv.piece) + ', so the move cost time'
+    : falls ? problem.text
+    : b + ' was the stronger move, and the card shows why';
+  const here = 'Here, ' + tail + '.';
+  const wasAttacked = mv && att(load(cmp.fen), mv.from, other(mv.color)).length > 0;
   switch (key) {
-    case 'safety': return k === 'king' ? 'You were right to think about your king; ' + b + ' just does it better.' : (warm ? 'Worried about your king: I know that feeling, and it is a good instinct. But fear is a signal to look around, not an order to castle. ' : 'Wanting your king safe was a fair idea, and usually ' + a + ' is right. ') + 'Here ' + timing + ': a safe king does not help if a piece falls first.';
-    case 'attack': return k === 'king' || k === 'mate' ? 'Attacking was the idea, but your own king was the weak one here.' : 'Going for their king is your style, and it is not wrong in itself. Here, ' + timing + ', and ' + b + ' was the stronger way to use the moment.';
+    case 'safety':
+      if (k === 'king') return 'You were right to think about your king; ' + b + ' just does it better.';
+      if (kingMove) return (warm ? 'Worried about your king: I know that feeling, and it is a good instinct. But fear is a signal to look around, not an order to castle. ' : 'Wanting your king safe was a fair idea, and castling is usually right. ') + here;
+      return (warm ? 'Thinking about your king is a good instinct. ' : 'King safety is always worth a thought. ') + 'But ' + a + ' was not about the king, and ' + tail + '.';
+    case 'attack': return k === 'king' || k === 'mate' ? 'Attacking was the idea, but your own king was the weak one here.' : 'Going for their king is not wrong in itself. ' + here;
     case 'material': return k === 'guarded' ? 'Taking material is a good instinct, but this one was not free: ' + cmp.mech[0].text + '.' : k === 'missed-capture' ? 'Right idea, wrong piece: ' + b + ' was the capture that wins.' : 'Winning material was the plan; ' + b + ' does it with less risk.';
-    case 'save': return 'Saving the piece was necessary, but ' + b + ' saves it in a better way.';
-    case 'develop': return 'Getting pieces out is the right principle, but ' + timing + ', so principles had to wait one move.';
-    case 'push': return k === 'tempo' ? 'Pushing was the right idea; the order was the problem. Playing ' + b + ' first sends their piece to a worse square.' : 'Pushing gained space, but ' + timing + '.';
+    case 'save':
+      if (mv && !wasAttacked) return 'It was safe where it stood: nothing was attacking your ' + nm(mv.piece) + ' on ' + mv.from + ', so it didn\'t need saving yet. When you think a piece is in danger, name the move that would take it.';
+      return mv && cmp.better.uci.slice(0, 2) === mv.from ? 'Saving it was right; ' + b + ' is the better square.' : 'It was under attack, but ' + b + ' deals with that in a better way.';
+    case 'develop': return problem && problem.kind === 'retreat' ? 'Getting your pieces working is the right principle, but ' + a + ' moves a piece that was already out, and backwards.' : v === 'none' ? 'Getting pieces out is the right principle; here ' + b + ' does more.' : 'Getting pieces out is the right principle, but ' + tail + ', so principles had to wait one move.';
+    case 'push': return k === 'tempo' ? 'Pushing was the right idea; the order was the problem. Playing ' + b + ' first sends their piece to a worse square.' : 'Pushing for space is a good idea in itself. ' + here;
     case 'trade': return 'Trading was a reasonable idea, but ' + b + ' gets more out of the position.';
     case 'missed': return (warm ? 'Honest answer, and it stings, I know. ' : '') + 'That is the most common reason, and the fixable one: it is a scanning habit, not a talent problem.';
+    case 'own': return 'Thanks, that helps me see what you were looking at. ' + here;
     default: return (warm ? 'Playing on feel is fine; it is how you play. ' : '') + 'When a move just looks natural, that is the moment to run your scan before you play it.';
   }
 }
@@ -6056,8 +6132,9 @@ function lensFor(P, coach) {
   const ax = (P && P.ax) || [0, 0, 0, 0], L = (coach && coach.lesson) || {};
   return { think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
 }
-const FAMILY = { later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
+const FAMILY = { retreat: 'time', threat: 'order', later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
 const MEANING = {
+  time: { king: 'In the opening, time is the advantage: a move spent going backwards is a move they spend bringing pieces out.', squares: 'A central piece that nothing attacks is usually best left where it is.' },
   danger: { king: 'In sharp positions the first blow usually decides, and here they had it ready.', squares: 'One piece stopped doing its job, and everything around it came apart.' },
   chance: { king: 'When a free shot is there, take it: hesitating lets them off the hook.', squares: 'Material won cleanly is the most solid advantage there is.' },
   order: { king: 'Every move they spend retreating is a move your attack gains.', squares: 'Their pieces end up on bad squares, and pieces on bad squares tend to stay there.' },
@@ -6065,6 +6142,8 @@ const MEANING = {
   king: { king: 'An exposed king is what attackers dream of, and here it was yours.', squares: 'King safety is about structure: the pawns and pieces around the king are its walls.' }
 };
 const CUE = {
+  retreat: { pattern: 'Is the piece you want to move really attacked? If not, which other piece could use the move?', line: 'Before a retreat, list their threats against the piece. No threat: look for a move that improves another piece.' },
+  threat: { pattern: 'Pawn pushes that would hit one of their pieces next move.', line: 'Your pawn pushes, two moves deep: which one gains time on their pieces?' },
   later: { pattern: 'Where the line is heading, not just the next move: which of your pieces could get caught?', line: 'One move deeper than feels necessary: where does the line end?' },
   position: { pattern: 'How the position looks after the move: kings, pawns, and how much room each side\'s pieces have.', line: 'Compare the positions at the end of both lines, not just the material.' },
   ignored: { pattern: 'Your pieces that are attacked right now, before you think about anything else.', line: 'Their captures in the position as it is, before your own plan.' },
@@ -6080,24 +6159,25 @@ const CUE = {
   'check-answer': { pattern: 'A free square next to your king.', line: 'Every answer to the check (king moves, captures, blocks) before you calculate any.' },
   king: { pattern: 'Open lines and missing pawns around your king.', line: 'Their attackers against your defenders around the king.' }
 };
-function lessonCard(cmp, lens, intentKey) {
+function lessonCard(cmp, lens, intentKey, said) {
   if (!cmp) return null;
   lens = lens || { think: 'pattern', lead: 'squares', tone: 'steady' };
-  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'position');
-  const answer = cmp.mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king'].includes(m.kind));
+  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'position' || m.kind === 'retreat');
+  const answer = cmp.mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king', 'threat'].includes(m.kind));
   const how = cmp.mech.find(m => m.kind === 'check-answer' && m !== answer);
   const known = !!(problem || answer);
   const fam = FAMILY[cmp.key] || (cmp.key === 'later' ? 'danger' : null);
   const rows = [];
-  if (intentKey) rows.push({ h: 'Your reason', p: judgeIntent(intentKey, cmp, lens.tone) });
-  const told = problem && (problem.kind === 'loss' || problem.kind === 'later' || problem.kind === 'position');
+  // in their own words: say back what they said, so they can see it was heard (and which reason it was taken as)
+  if (intentKey) rows.push({ h: 'Your reason', p: (said ? 'You said: "' + (said.length > 90 ? said.slice(0, 88) + '…' : said) + '". ' : '') + judgeIntent(intentKey, cmp, lens.tone) });
+  const told = problem && (problem.kind === 'loss' || problem.kind === 'later' || problem.kind === 'position' || problem.kind === 'retreat');
   const sameStory = cmp.mine.text && cmp.mine.text === cmp.better.text;
   const plainMine = 'It leaves you ' + cmp.gap.after.mine + '. The engine\'s line: ' + cmp.mine.line + '.', plainBetter = 'It keeps you ' + cmp.gap.after.better + '. The line: ' + cmp.better.line + '.';
   rows.push({ h: 'Your move, ' + cmp.mine.san, p: !known ? plainMine : [problem ? cap(problem.text) + '.' : '', told || sameStory ? '' : cmp.mine.text].filter(Boolean).join(' ') || plainMine });
   const bStory = !answer && !sameStory && cmp.better.text && !/^Their best answer/.test(cmp.better.text) ? (cmp.better.story && cmp.better.story.net < 0 ? 'Even the best move costs something here: ' + lc(cmp.better.text) : cmp.better.text) : '';
   rows.push({ h: 'Better, ' + cmp.better.san, p: !known ? plainBetter : [answer ? cap(answer.text) + '.' : '', how ? cap(how.text) + '.' : '', bStory].filter(Boolean).join(' ') || plainBetter });
   if (!known) rows.push({ h: 'Honestly', p: 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
-  if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) ? ' ' + MEANING[fam][lens.lead] : '') });
+  if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) && (fam !== 'time' || (problem && problem.opening)) ? ' ' + MEANING[fam][lens.lead] : '') });
   if (cmp.triggers && cmp.triggers.say && ['tactic', 'careful', 'simple'].includes(cmp.triggers.verdict) && fam !== 'order') rows.push({ h: 'Tactic or keep it simple?', p: cmp.triggers.say });
   if (known) {
     const cue = CUE[cmp.key] || CUE.loss;
@@ -7417,6 +7497,15 @@ try {
     GPUAdapter.prototype.__clLost = true;
   }
 } catch (e) { }
+// what this device has shown: graphics models that crashed here (cleared once one works), and ones that have worked
+const crashedHere = () => LS.get('coachCrashed', {}) || {};
+const workedHere = () => LS.get('coachOk', {}) || {};
+function markModel(id, ok) {
+  const c = crashedHere(), w = workedHere();
+  if (ok) { if (w[id] && !c[id]) return; delete c[id]; w[id] = Date.now(); } else c[id] = Date.now();
+  LS.set('coachCrashed', c); LS.set('coachOk', w);
+}
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform || ''));
 function coachDiag(ev) { const d = LS.get('coachDiag', []) || []; d.push(ev); LS.set('coachDiag', d.slice(-5)); }
 function diagText() {
   return (LS.get('coachDiag', []) || []).map(d => [d.at, d.model, d.phase, 'prompt about ' + d.tokens + ' tokens', d.retry ? 'retry with lighter settings' : 'first try', d.lost ? 'device lost: ' + (d.lost.reason || '?') + (d.lost.message ? ' "' + d.lost.message + '"' : '') : 'no device-lost report', 'error: ' + d.err, d.gpu, d.ua].filter(Boolean).join(' | ')).join('\n\n');
@@ -7533,9 +7622,16 @@ async function coachDevice() {
   const apple = /apple/.test(gpuName) && !mobile;
   const f16 = ad.features && ad.features.has('shader-f16');
   const bigBuf = (ad.limits.maxBufferSize || 0) >= 2 ** 30;
-  const pick = mobile ? (mem >= 8 ? 'Qwen3-1.7B' : 'Llama-3.2-1B-Instruct')
+  let pick = mobile ? (mem >= 8 ? 'Qwen3-1.7B' : 'Llama-3.2-1B-Instruct')
     : mem < 4 ? 'Llama-3.2-1B-Instruct' : mem < 8 ? 'Qwen3-1.7B' : (discrete || apple) && bigBuf ? 'Qwen3-4B' : 'Qwen3-1.7B';
-  return { gpu: true, mobile, mem, f16, pick, gpuName, discrete, apple, maxBuf: ad.limits.maxBufferSize, maxBind: ad.limits.maxStorageBufferBindingSize };
+  // iPhone Safari gives a web page little graphics memory, and when a GPU job fails WebKit destroys the device: Llama
+  // 3.2 1B has crashed reading its first prompt on the iPhones we know of. iPhones start on Tiny (processor), which
+  // works there, unless a graphics model has already worked on this one.
+  const ok = workedHere(), cr = crashedHere();
+  if (isIOS()) { const w = COACH_MODELS.filter(m => !m.cpu && ok[m.id] && !cr[m.id]).pop(); pick = w ? w.id : CPU_MODEL.id; }
+  // never recommend a model that crashed on this device: step down to the next one
+  let k = COACH_MODELS.findIndex(m => m.id === pick); while (k > 0 && cr[COACH_MODELS[k].id]) k--; pick = COACH_MODELS[Math.max(0, k)].id;
+  return { gpu: true, mobile, ios: isIOS(), mem, f16, pick, gpuName, discrete, apple, maxBuf: ad.limits.maxBufferSize, maxBind: ad.limits.maxStorageBufferBindingSize };
 }
 const mlcId = (m, f16) => m.id + '-' + (f16 ? 'q4f16_1' : 'q4f32_1') + '-MLC';
 // Phones get a 2048-token context (half the default): a smaller memory cache for the graphics chip, and the prompt
@@ -7592,11 +7688,12 @@ async function makeGpuEngine(webllm, id, dev, onProgress) {
       const inner = w.onmessage; eng.__notes = [];
       w.onmessage = ev => { const m = ev.data; if (m && m.cl) { if (m.cl === 'lost') COACH.lost = { at: Date.now(), reason: m.reason, message: m.message }; else eng.__notes.forEach(f => f(m)); return; } inner(ev); };
       const died = new Promise((_, rej) => { w.onerror = e => { if (e && e.preventDefault) e.preventDefault(); rej(new Error('worker: ' + ((e && e.message) || 'the model worker could not start'))); }; });
+      COACH.loadingWorker = w;
       await Promise.race([eng.reload(id, chatOptsFor(dev)), died]);
-      eng.__worker = w; COACH.worker = true;
+      COACH.loadingWorker = null; eng.__worker = w; COACH.worker = true;
       return eng;
     } catch (e) {
-      try { w && w.terminate(); } catch (e2) { }
+      COACH.loadingWorker = null; try { w && w.terminate(); } catch (e2) { }
       // the model itself may not fit: let the caller try a smaller one. Anything else (the worker or its
       // import failed): run on the page instead, and remember that for next time.
       if (!/^worker:/.test(e.message || '') && !/import|module|Worker/i.test(e.message || '')) throw e;
@@ -7612,6 +7709,7 @@ function capEngine(eng, n) {
 }
 function dropEngine(eng) {
   if (!eng) return Promise.resolve();
+  COACH.gen = (COACH.gen || 0) + 1; // a reply still running on this engine knows it was ended on purpose
   if (eng.cpu) { try { return Promise.resolve(eng.cpu.exit && eng.cpu.exit()).catch(() => { }); } catch (e) { return Promise.resolve(); } }
   if (eng.__worker) { try { eng.__worker.terminate(); } catch (e) { } return Promise.resolve(); } // instant, and frees the graphics memory
   return eng.unload ? Promise.race([eng.unload().catch(() => { }), new Promise(r => setTimeout(r, 3000))]) : Promise.resolve();
@@ -7637,13 +7735,25 @@ async function wakeCpu(note) {
   }
   renderCoach();
 }
+// Waking takes a moment before anything shows (checking the graphics chip), so a second tap used to start a second
+// load: two models at once, which no phone has memory for. One wake at a time, and the tap shows straight away.
 async function wakeCoach(modelId) {
-  if (COACH.status === 'loading') return;
+  if (COACH.waking || COACH.status === 'loading') return;
+  COACH.waking = true; const was = COACH.status;
+  try {
+    if (COACH.busy) { COACH.msg = 'Switching once this reply is finished…'; updCoachStatus(); await waitIdle(180e3); }
+    COACH.status = 'loading'; COACH.msg = 'Checking this device…'; renderCoach();
+    return await wakeCoach0(modelId, was);
+  } finally { COACH.waking = false; }
+}
+const waitIdle = ms => new Promise(res => { const t0 = Date.now(), f = () => (!COACH.busy || Date.now() - t0 > ms) ? res() : setTimeout(f, 250); f(); });
+async function wakeCoach0(modelId, was) {
   if (modelId === CPU_MODEL.id) return wakeCpu();
   const dev = await coachDevice();
+  if (!modelId && dev.pick === CPU_MODEL.id) return wakeCpu(dev.ios && !Object.keys(crashedHere()).length ? 'On iPhones the graphics models often crash (Safari gives web pages little graphics memory), so this starts on Tiny, which runs on the processor. You can still try Small below.' : 'The graphics models crashed on this device before, so this starts on Tiny, which runs on the processor.');
   if (!dev.gpu) return wakeCpu('This browser has no WebGPU (common inside apps like Instagram, Messenger or Discord, on iPhones before iOS 26, and in Firefox), so your coach runs on the processor instead: slower replies. For the faster version, open Chess Lens in Chrome, Edge or Safari directly.');
   const order = COACH_MODELS.map(m => m.id); let i = order.indexOf(modelId || dev.pick);
-  COACH.status = 'loading'; COACH.dev = dev; COACH.compact = !!LS.get('coachGpuBad', null); renderCoach();
+  COACH.dev = dev; COACH.compact = !!LS.get('coachGpuBad', null); renderCoach();
   let webllm;
   try { webllm = await import(WEBLLM_URL); }
   catch (e) { COACH.status = 'builtin'; COACH.msg = 'Could not load the in-browser AI engine (' + e.message + '). Using the built-in coach.'; renderCoach(); return; }
@@ -7667,8 +7777,22 @@ async function wakeCoach(modelId) {
 }
 
 
+// A model that stops answering must never leave the coach busy (Send would do nothing, forever). iPhone Safari's
+// WebGPU can wait on its queue indefinitely without reporting anything (WebKit bug 311598). So every wait has a
+// limit: long for the first word (the model reads the whole prompt first), shorter between words. Time spent with
+// the page in the background doesn't count: the phone pauses the work then.
+let hiddenAt = 0; document.addEventListener('visibilitychange', () => { hiddenAt = Date.now(); });
+function untilAnswer(p, ms, what) {
+  let t; const lim = ms * (COACH.stallScale || 1);
+  const out = new Promise((_, rej) => { const arm = () => { t = setTimeout(() => document.hidden || Date.now() - hiddenAt < lim ? arm() : rej(new Error('stalled: no answer from the model for ' + Math.round(lim / 1000) + ' s (' + what + ')')), lim); }; arm(); });
+  return Promise.race([p, out]).finally(() => clearTimeout(t));
+}
+function guarded(stream, firstMs, gapMs) {
+  const it = stream[Symbol.asyncIterator](); let first = true;
+  return { [Symbol.asyncIterator]() { return this; }, async next() { const r = await untilAnswer(it.next(), first ? firstMs : gapMs, first ? 'reading the prompt' : 'writing'); first = false; return r; } };
+}
 // WebLLM errors that mean the model is gone (the GPU device was lost and the runtime disposed), not a bad request
-const deadEngine = e => /dispos|device (?:was )?lost|devicelost|not loaded|destroyed|instance/i.test(String(e && (e.name + ' ' + e.message) || e));
+const deadEngine = e => /dispos|device (?:was )?lost|devicelost|not loaded|destroyed|instance|stalled/i.test(String(e && (e.name + ' ' + e.message) || e));
 async function reviveGpu(name) {
   const m = COACH.model; if (!m || m.cpu) throw new Error('no graphics model to restart');
   const old = COACH.engine; COACH.engine = null; COACH.convo = null;
@@ -7678,7 +7802,10 @@ async function reviveGpu(name) {
   const dev = await coachDevice(); if (!dev.gpu) throw new Error('WebGPU is not available right now');
   COACH.dev = dev;
   const webllm = await import(WEBLLM_URL);
-  COACH.engine = await makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); });
+  // loading from this device's cache takes seconds; a load that never finishes must not hold the coach forever
+  let tm; const hung = new Promise((_, rej) => { tm = setTimeout(() => { try { COACH.loadingWorker && COACH.loadingWorker.terminate(); } catch (e) { } rej(new Error('the restart did not finish')); }, 120e3 * (COACH.stallScale || 1)); });
+  try { COACH.engine = await Promise.race([makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); }), hung]); }
+  finally { clearTimeout(tm); }
   // after a crash, smaller batches still, on any device
   COACH.capped = await capEngine(COACH.engine, dev.mobile ? 16 : 64);
   COACH.msg = ''; updCoachStatus();
@@ -8105,10 +8232,16 @@ function sizeAdvice() {
   if (o.tps < 7 && down && !down.cpu) return 'Replies are slow on this device (about ' + Math.round(o.tps * 0.75) + ' words a second). ' + down.label.split(',')[0] + ' would be quicker: pick it below.';
   return '';
 }
+// While the coach is still answering, what you send waits its turn (shown under the chat) instead of being dropped.
 async function coachSay(text, opening) {
-  const tc = theCoach(); if (!tc || COACH.busy) return;
+  const tc = theCoach(); if (!tc) return;
+  if (COACH.busy) { if (text && !opening) { (COACH.queue = COACH.queue || []).push({ text, context: COACH.context || null }); COACH.context = null; renderCoachLog(); } return; }
   COACH.busy = true;
-  try { await coachSay0(tc, text, opening); } finally { COACH.busy = false; renderCoachLog(); }
+  try { await coachSay0(tc, text, opening); }
+  finally {
+    COACH.busy = false; const next = (COACH.queue || []).shift(); renderCoachLog();
+    if (next) { COACH.context = next.context; coachSay(next.text); }
+  }
 }
 async function coachSay0(tc, text, opening) {
   const s = coachState();
@@ -8155,7 +8288,7 @@ async function coachSay0(tc, text, opening) {
   renderCoachLog();
   let finish = null;
   for (let attempt = 0; ; attempt++) {
-  let got = 0, promptChars = 0; finish = null;
+  let got = 0, promptChars = 0, gen = COACH.gen; finish = null;
   try {
     if (COACH.status === 'ready' && COACH.engine) {
       entry.text = '';
@@ -8171,7 +8304,9 @@ async function coachSay0(tc, text, opening) {
       if (!cpu) req.stream_options = { include_usage: true };
       const t0 = performance.now(); let tFirst = 0, raw = '', usage = null; COACH.hiddenDuring = document.hidden;
       const onVis = () => { if (document.hidden) COACH.hiddenDuring = true; }; document.addEventListener('visibilitychange', onVis);
-      const chunks = cpu ? await COACH.engine.cpu.createChatCompletion(req) : await COACH.engine.chat.completions.create(req);
+      gen = COACH.gen;
+      const firstMs = cpu ? 300e3 : COACH.dev && COACH.dev.mobile ? 150e3 : 120e3, gapMs = cpu ? 90e3 : 60e3;
+      const chunks = guarded(await untilAnswer(cpu ? COACH.engine.cpu.createChatCompletion(req) : COACH.engine.chat.completions.create(req), firstMs, 'starting'), firstMs, gapMs);
       for await (const ch of chunks) {
         const c0 = ch.choices && ch.choices[0], t = (c0 && c0.delta && c0.delta.content) || '';
         if (t) { if (!tFirst) tFirst = performance.now(); got++; raw += t; entry.text = raw; updLastBubble(raw); }
@@ -8182,18 +8317,27 @@ async function coachSay0(tc, text, opening) {
       document.removeEventListener('visibilitychange', onVis);
       cv.msgs.push(userMsg, { role: 'assistant', content: raw });
       noteSpeed(usage, t0, tFirst, performance.now(), got, cv);
-      if (COACH.model && !COACH.model.cpu && LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); // it works here after all
+      if (COACH.model && !COACH.model.cpu) { markModel(COACH.model.id, true); if (LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); } // it works here
     } else entry.text = builtinReply(tc.c, B, text);
     break;
   } catch (e0) {
     let e = e0;
-    const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e);
-    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? 'batches ' + (COACH.capped ? 'split' : 'not split') + ', f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
+    // the model was switched or restarted while this reply ran: not a crash, just finish with the built-in coach
+    if (gen !== COACH.gen) { entry.text = entry.text || builtinReply(tc.c, B, text); break; }
+    const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e), stalled = /stalled/.test(String(e && e.message));
+    // the processor model stopped answering: end it, so the next reply doesn't queue behind it forever
+    if (!gpu && stalled) { const old = COACH.engine; COACH.engine = null; dropEngine(old); COACH.status = 'builtin'; COACH.msg = 'The processor model stopped answering. Tap Wake to start it again.'; renderCoach(); }
+    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? (COACH.worker ? 'in a worker' : 'on the page') + ', batches ' + (COACH.capped ? 'split' : 'not split') + ', f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
     // the graphics device was lost (on phones, usually memory): restart from the cached files with lighter settings
     // (shorter prompt, smaller context) and try the same reply once more
-    if (dead && attempt === 0) { COACH.compact = true; entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
-    if (dead) { COACH.engine = null; COACH.status = 'builtin'; COACH.msg = ''; LS.set('coachGpuBad', { model: COACH.model.id, at: Date.now() }); }
-    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model ' + (dead ? 'crashed on this device\'s graphics chip and didn\'t recover, even with lighter settings. "Crash details" under Status above say why; you can tap Wake to try again, or pick Tiny (processor).' : 'stopped (' + String(e.message || e).slice(0, 100) + ').') + ' This reply came from the built-in coach.)';
+    // One restart with lighter settings, unless this is a phone where the model has never worked: there a crash on
+    // the first prompt means it doesn't fit, and restarting only costs another minute before the same crash.
+    const neverHere = COACH.dev && COACH.dev.mobile && !workedHere()[COACH.model.id];
+    if (dead && attempt === 0 && !neverHere) { COACH.compact = true; entry.text = ''; updLastBubble(''); try { await reviveGpu(tc.c.name); continue; } catch (e2) { e = e2; } }
+    const short = dead ? COACH.model.label.split(' (')[0] : '';
+    if (dead) { const old = COACH.engine; COACH.engine = null; dropEngine(old); COACH.status = 'builtin'; COACH.msg = ''; LS.set('coachGpuBad', { model: COACH.model.id, at: Date.now() }); markModel(COACH.model.id, false); }
+    const phone = COACH.dev && COACH.dev.mobile;
+    entry.text = builtinReply(tc.c, B, text) + '\n(' + tc.c.name + '\'s AI model ' + (dead ? '(' + short + ') ' + (stalled ? 'stopped answering' : 'crashed') + ' on this ' + (phone ? 'phone' : 'device') + '\'s graphics chip' + (neverHere ? '' : ', even after a restart with lighter settings') + ', so this reply came from the built-in coach. ' + (phone ? 'Phones give web pages only a little graphics memory. Tiny runs on the processor instead: slower, but it doesn\'t crash this way. Tap "Use Tiny" above.' : '"Crash details" above say why. You can tap Wake to try again, or use Tiny (processor).') + ')' : 'stopped (' + String(e.message || e).slice(0, 100) + '). This reply came from the built-in coach.)');
     if (dead) renderCoach();
     break;
   }
@@ -8221,6 +8365,12 @@ async function coachSay0(tc, text, opening) {
 }
 
 /* ---- the Coach view ---- */
+// the "recommended" choice says which model it means on this device, once the graphics check has run
+function recLabel() {
+  const d = COACH.devInfo; if (!d) return 'Pick for this device (recommended)';
+  const m = d.gpu ? COACH_MODELS.find(x => x.id === d.pick) : CPU_MODEL;
+  return 'Pick for this device (recommended): ' + (m ? m.label.split(' (')[0] : 'Tiny');
+}
 function updCoachStatus() { const el = $('#coachStatus'); if (el) el.textContent = COACH.msg || speedNote(); const a = $('#coachAdvice'); if (a) { const t = sizeAdvice(); a.textContent = t; a.hidden = !t; } }
 function updLastBubble(t) { const els = document.querySelectorAll('#coachLog .msg.co .tx'); const el = els[els.length - 1]; if (el) el.textContent = t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/\*\*/g, '').trimStart(); }
 function renderCoachLog() {
@@ -8228,9 +8378,10 @@ function renderCoachLog() {
   const s = coachState(), tc = theCoach();
   log.innerHTML = s.chat.map((m, i) => '<div class="msg ' + m.who + '"><div class="who">' + (m.who === 'me' ? 'You' : esc(tc ? tc.c.name : 'Coach')) + '</div><div class="tx">' + esc(m.text || (COACH.busy && i === s.chat.length - 1 ? '…' : '')) + '</div>' + (m.card ? cardHTML(m.card) : '') + (m.show ? '<div class="board cb" data-i="' + i + '"></div><p class="note">' + esc(m.show.caption) + '</p>' : '') + '</div>').join('');
   log.querySelectorAll('.board.cb').forEach(el => { const m = s.chat[+el.dataset.i]; const b = Board(el); b.set(m.show.fen, { orient: m.show.orient, arrows: m.show.arrows }); });
+  // what you sent while the coach was still answering: it goes next
+  if ((COACH.queue || []).length) log.insertAdjacentHTML('beforeend', COACH.queue.map(q => '<div class="msg me"><div class="who">You</div><div class="tx">' + esc(q.text) + '</div><p class="note">Sends when ' + esc(tc ? tc.c.name : 'your coach') + ' finishes.</p></div>').join(''));
   log.scrollTop = log.scrollHeight;
-  const send = $('#coachSend'); if (send) send.disabled = COACH.busy;
-  const nw = $('#coachNew'); if (nw) nw.hidden = !s.chat.some(m => m.who === 'me');
+  const nw = $('#coachNew'); if (nw) nw.hidden = COACH.busy || !s.chat.some(m => m.who === 'me');
 }
 function readHTML(s, c) {
   const P = s.player; if (!P) return '';
@@ -8258,8 +8409,8 @@ function renderCoach() {
     '<div class="card"><p class="note"><b>Status:</b> ' + esc(status) + ' <span id="coachStatus">' + esc(COACH.msg || speedNote()) + '</span></p>' +
     '<p class="note" id="coachAdvice"' + (sizeAdvice() ? '' : ' hidden') + '>' + esc(sizeAdvice()) + '</p>' +
     (COACH.status === 'ready' ? '<details><summary class="note">Change model</summary><div class="row"><select id="coachModel" style="max-width:340px">' + COACH_MODELS.map(m => '<option value="' + m.id + '"' + (COACH.model && COACH.model.id === m.id ? ' selected' : '') + '>' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Switch</button></div><p class="note">A model you have used before loads from this device; a new one downloads once.</p></details>' : '') +
-    (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">Pick for this device (recommended)</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
-    (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Waking it now uses lighter settings; if it still crashes, pick Tiny (processor): slower, but it doesn\'t use the graphics chip.</p>' : '') +
+    (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">' + esc(recLabel()) + '</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label + (crashedHere()[m.id] ? ' (crashed on this device)' : '')) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
+    (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Tiny runs on the processor instead: slower, but it doesn\'t use the graphics chip.</p><div class="row"><button type="button" class="go" id="coachUseCpu">Use Tiny</button></div>' : '') +
     (diag ? '<details><summary class="note">Crash details</summary><pre id="coachDiagTx" style="white-space:pre-wrap;font-size:12px;user-select:text">' + esc(diagText()) + '</pre><button type="button" class="alt" id="coachDiagCopy">Copy crash details</button></details>' : '') +
     '</div>' +
     reviewEntryHTML(c) + playSetupHTML(c) + readHTML(s, c) +
@@ -8280,7 +8431,9 @@ function renderCoach() {
   }
   if (s.pending && !COACH.busy && COACH.status !== 'loading') { if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay('', s.pending); }
   coachBadge(); wirePlaySetup(); wireReviewEntry();
-  const w = $('#coachWake'); if (w) w.onclick = () => wakeCoach($('#coachModel').value || null);
+  const w = $('#coachWake'); if (w) w.onclick = () => { const sel = $('#coachModel'); wakeCoach((sel && sel.value) || null); };
+  const uc = $('#coachUseCpu'); if (uc) uc.onclick = () => wakeCoach(CPU_MODEL.id);
+  if (!COACH.devInfo && !COACH.devProbe) COACH.devProbe = coachDevice().then(d => { COACH.devInfo = d; const o = document.querySelector('#coachModel option[value=""]'); if (o) o.textContent = recLabel(); }).catch(() => { });
   const bi = $('#coachBuiltin'); if (bi) bi.onclick = () => { COACH.status = 'builtin'; COACH.msg = ''; renderCoach(); };
   const send = () => { const v = $('#coachIn').value.trim(); if (!v) return; $('#coachIn').value = ''; if (COACH.status === 'asleep') COACH.status = 'builtin'; coachSay(v); };
   $('#coachSend').onclick = send;
@@ -8680,18 +8833,22 @@ function reviewExit() { REVIEW.on = false; renderCoach(); }
 const RM = () => REVIEW.moments[REVIEW.k];
 
 // free words to a reason ("I was scared for my king" -> safety)
+// "safe" on its own is about the piece that moved ("back to safety"); it is about the king only when the king
+// or castling is named. Words that match nothing are kept as their own reason, not turned into "not sure".
 function intentFromText(t) {
   t = (t || '').toLowerCase();
   if (/didn'?t see|did not see|missed|overlook|forgot|blunder/.test(t)) return 'missed';
-  if (/king|castl|safe|scared|afraid|worried/.test(t)) return 'safety';
-  if (/attack|mate|check|pressure|sac/.test(t)) return 'attack';
+  if (/\bking\b|castl/.test(t)) return /attack|mate|their king|his king|her king|opponent'?s king/.test(t) ? 'attack' : 'safety';
+  if (/save|defend|protect|hanging|escape|\bsafe|safety|retreat|\bback\b|danger|attacked|threat|trapped|run away/.test(t)) return 'save';
+  if (/attack|mate|give (?:a )?check|\bchecks?\b(?! (?:if|whether))|pressure|\bsac/.test(t)) return 'attack';
   if (/take|win|grab|free|material|pawn up/.test(t)) return 'material';
-  if (/save|defend|protect|hanging|escape/.test(t)) return 'save';
   if (/develop|get .*out|bring .*in/.test(t)) return 'develop';
   if (/push|space|advance/.test(t)) return 'push';
   if (/trade|exchange|swap|simplif/.test(t)) return 'trade';
-  return 'unsure';
+  return 'own';
 }
+// the reason in their own words, when they typed one (a tapped choice needs no echo)
+const ownWords = () => REVIEW.said && !C.INTENTS.some(x => x.label === REVIEW.said) ? REVIEW.said : '';
 
 // the engine's view after a move, from the mover's side
 async function afterMove(fen, uci, depth) {
@@ -8754,7 +8911,7 @@ function renderReview() {
     } else if (step === 'reveal') {
       if (!cmp) h += '<p class="note">' + esc(c.name) + ' is working through both moves with Stockfish…</p>';
       else {
-        const card = C.lessonCard(cmp, lens, REVIEW.intent);
+        const card = C.lessonCard(cmp, lens, REVIEW.intent, ownWords());
         h += (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '') + cardHTML(card) +
           '<div class="row" style="margin-top:8px"><button type="button" class="alt" id="rvLineMine">Play out ' + esc(cmp.mine.san) + '</button><button type="button" class="alt" id="rvLineBest">Play out ' + esc(cmp.better.san) + '</button><button type="button" class="alt" id="rvPlay">Play it from here vs ' + esc(c.name) + '</button></div>' +
           '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(REVIEW.k % 2 === 0 ? card.close : (lens.think === 'line' ? 'Before the next one: in this position, which captures and checks would you have listed first? A few words is enough.' : 'Before the next one: looking at this position now, what would have caught your eye first? A few words is enough.')) + '</div></div>' +
@@ -8815,12 +8972,20 @@ async function reviewTry(u) {
   const m = RM(); REVIEW.tries++;
   REVIEW.tryMsg = 'Checking ' + C.sanOf(m.fen, u) + '…'; renderReview();
   try {
+    const san = C.sanOf(m.fen, u);
+    if (u === m.uci) { REVIEW.tries--; REVIEW.tryMsg = 'That is the move you played. Look for a different one.'; return renderReview(); }
     const b = await afterMove(m.fen, m.best, 12), t = u === m.best ? b : await afterMove(m.fen, u, 12);
     const lost = (C.winPct(b.cp, null) - C.winPct(t.cp, null));
-    const san = C.sanOf(m.fen, u);
     if (u === m.best || lost < 4) { REVIEW.tryMsg = (u === m.best ? 'Yes! ' + san + ' is the move.' : san + ' works too, about as well as ' + C.sanOf(m.fen, m.best) + '.') + ' Here is why it beats ' + m.san + '.'; return reviewReveal(); }
+    // judged against both: the move they played (is it an improvement?) and the best (is there more?)
+    const p = await afterMove(m.fen, m.uci, 12);
     const reply = t.pv[0] ? C.sanOf((() => { const c = C.load(m.fen); C.tryMove(c, u); return c.fen(); })(), t.pv[0]) : null;
-    REVIEW.tryMsg = 'Not quite: after ' + san + (reply ? ', they answer ' + reply : '') + ' and you are ' + C.stateWords(t.cp) + '. ' + (REVIEW.tries >= 2 ? 'Tap "Show me" whenever you like.' : 'One more try?');
+    const wT = C.stateWords(t.cp), wP = C.stateWords(p.cp), wB = C.stateWords(b.cp), vs = t.cp - p.cp;
+    const after = 'after ' + san + (reply ? ' and their best reply, ' + reply + ',' : '') + ' you are ' + wT;
+    const verdict = vs >= 60 ? 'Better than ' + m.san + ': ' + after + (wT !== wP ? ' instead of ' + wP : '') + '.'
+      : vs <= -60 ? 'Worse than ' + m.san + ', in fact: ' + after + '.'
+      : 'About the same as ' + m.san + ': ' + after + '.';
+    REVIEW.tryMsg = verdict + ' But there is a stronger move' + (wB !== wT ? ', one that keeps you ' + wB : '') + '. ' + (REVIEW.tries >= 2 ? 'Tap "Show me" whenever you like.' : 'One more try?');
   } catch (e) { REVIEW.tryMsg = 'Stockfish is busy; tap "Show me".'; }
   renderReview();
 }
@@ -8859,7 +9024,7 @@ function reviewEntryHTML(c) {
 }
 function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText };
 
 init();
 }

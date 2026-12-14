@@ -557,6 +557,36 @@ function materialAfter(fen, pv, n) {
 // rather than a bare list of moves. Built from the board only: captures and recaptures, sacrifices, checks,
 // new threats, and what the move does (intents).
 const INTENT_WORDS = { attack: 'bringing a piece toward the king', initiative: 'seizing the initiative', risk: 'sharpening the game', prophylaxis: 'a quiet move that stops the opponent\'s idea', structure: 'fixing the pawn structure', space: 'gaining space', activity: 'activating a piece', simplify: 'trading down', safety: 'making the king safe', tension: 'keeping the tension' };
+// Two board facts a line note can state with confidence:
+// pinAt: the bishop, rook or queen on s pins an enemy piece to a more valuable one behind it (the king or queen
+// counts, a rook behind a minor too), e.g. a bishop on g4 pinning a knight on f3 to the queen on d1.
+const DIRS = { b: [[1, 1], [1, -1], [-1, 1], [-1, -1]], r: [[1, 0], [-1, 0], [0, 1], [0, -1]] }; DIRS.q = DIRS.b.concat(DIRS.r);
+const sqAt = (f, r) => f >= 0 && f < 8 && r >= 0 && r < 8 ? 'abcdefgh'[f] + (r + 1) : null;
+function pinAt(ch, s) {
+  const p = ch.get(s); if (!p || !DIRS[p.type]) return null;
+  const f0 = s.charCodeAt(0) - 97, r0 = +s[1] - 1;
+  for (const [df, dr] of DIRS[p.type]) {
+    let f = f0 + df, r = r0 + dr, first = null;
+    for (let t = sqAt(f, r); t; f += df, r += dr, t = sqAt(f, r)) {
+      const q = ch.get(t); if (!q) continue;
+      if (q.color === p.color) break;
+      if (!first) { first = { sq: t, type: q.type }; if (q.type === 'k') break; continue; }
+      const worth = q.type === 'k' ? 99 : VAL[q.type];
+      if (first.type !== 'p' && worth > VAL[first.type] && (q.type === 'k' || worth > VAL[p.type])) return { pinned: first, behind: { sq: t, type: q.type } };
+      break;
+    }
+  }
+  return null;
+}
+// pawnThreat: the pawn on s can step forward next move onto a square that hits an enemy piece (not a pawn),
+// e.g. f2-f4 preparing f5 against a queen on g6.
+function pawnThreat(ch, s) {
+  const p = ch.get(s); if (!p || p.type !== 'p') return null;
+  const d = p.color === 'w' ? 1 : -1, f = s.charCodeAt(0) - 97, r = +s[1] - 1, to = sqAt(f, r + d);
+  if (!to || ch.get(to) || r + d === 0 || r + d === 7) return null;
+  const hit = [-1, 1].map(df => sqAt(f + df, r + 2 * d)).filter(Boolean).map(t => ({ sq: t, q: ch.get(t) })).filter(x => x.q && x.q.color !== p.color && x.q.type !== 'p' && x.q.type !== 'k').sort((a, b) => VAL[b.q.type] - VAL[a.q.type]);
+  return hit.length ? { push: to, target: { sq: hit[0].sq, type: hit[0].q.type } } : null;
+}
 function annotateLine(fen, pv, max) {
   const ch = load(fen); if (!ch || !pv || !pv.length) return '';
   let n = +fen.split(' ')[5] || 1; const parts = [];
@@ -580,12 +610,15 @@ function annotateLine(fen, pv, max) {
     // a quiet move's purpose, only where it can be read off the board with confidence; otherwise no note at all
     // (a wrong reason is worse than none)
     if (!note && /O-O/.test(m.san)) note = 'castling the king to safety';
+    // a pin or a pawn threat is a fact on the board: it beats a guess at the move's purpose
+    if (!note) { const pn = pinAt(ch, m.to); if (pn) note = 'pinning the ' + NAME[pn.pinned.type] + ' on ' + pn.pinned.sq + ' to the ' + NAME[pn.behind.type] + (pn.behind.type === 'k' ? '' : ' on ' + pn.behind.sq); }
+    if (!note && m.piece === 'p') { const pt = pawnThreat(ch, m.to); if (pt) note = 'preparing ' + pt.push + ', which would hit the ' + NAME[pt.target.type] + ' on ' + pt.target.sq; }
     if (!note && typeof C.intents === 'function') {
       const it = C.intents(before, u);
       if (it) {
         const z = C.zIntent ? C.zIntent(it.x) : it.x, top = Object.entries(z).sort((a, b) => b[1] - a[1])[0], k = top && top[1] > 0.8 ? top[0] : null;
         const dev = (m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8');
-        if (k === 'attack') note = 'bringing a piece toward the king';
+        if (k === 'attack') note = m.piece === 'p' ? 'pushing toward the king' : 'bringing the ' + NAME[m.piece] + ' toward the king';
         else if (k === 'safety' && m.piece === 'k') note = 'tucking the king away';
         else if (k === 'simplify' && m.piece === 'q' && it.x.simplify >= 0.6) note = 'offering a queen trade';
         else if (dev) note = 'developing the ' + NAME[m.piece];
@@ -678,5 +711,5 @@ function explainAttempt(fen, attempt, after, bestLine, prevMove) {
   return res;
 }
 
-Object.assign(C, { AXIS_SPEC, isMessy, annotateLine, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
+Object.assign(C, { AXIS_SPEC, isMessy, annotateLine, pinAt, pawnThreat, CHESSCOM, META, newThreats, THEMES, THEME_ORDER, STYLES, aggregate, metrics, skillList, strengthsWeaknesses, styleProfile, puzzleFocus, describePosition, explainBest, explainAttempt, openingName, matWords, mean, median });
 })(typeof window !== 'undefined' ? window : globalThis);

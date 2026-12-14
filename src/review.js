@@ -48,18 +48,22 @@ function reviewExit() { REVIEW.on = false; renderCoach(); }
 const RM = () => REVIEW.moments[REVIEW.k];
 
 // free words to a reason ("I was scared for my king" -> safety)
+// "safe" on its own is about the piece that moved ("back to safety"); it is about the king only when the king
+// or castling is named. Words that match nothing are kept as their own reason, not turned into "not sure".
 function intentFromText(t) {
   t = (t || '').toLowerCase();
   if (/didn'?t see|did not see|missed|overlook|forgot|blunder/.test(t)) return 'missed';
-  if (/king|castl|safe|scared|afraid|worried/.test(t)) return 'safety';
-  if (/attack|mate|check|pressure|sac/.test(t)) return 'attack';
+  if (/\bking\b|castl/.test(t)) return /attack|mate|their king|his king|her king|opponent'?s king/.test(t) ? 'attack' : 'safety';
+  if (/save|defend|protect|hanging|escape|\bsafe|safety|retreat|\bback\b|danger|attacked|threat|trapped|run away/.test(t)) return 'save';
+  if (/attack|mate|give (?:a )?check|\bchecks?\b(?! (?:if|whether))|pressure|\bsac/.test(t)) return 'attack';
   if (/take|win|grab|free|material|pawn up/.test(t)) return 'material';
-  if (/save|defend|protect|hanging|escape/.test(t)) return 'save';
   if (/develop|get .*out|bring .*in/.test(t)) return 'develop';
   if (/push|space|advance/.test(t)) return 'push';
   if (/trade|exchange|swap|simplif/.test(t)) return 'trade';
-  return 'unsure';
+  return 'own';
 }
+// the reason in their own words, when they typed one (a tapped choice needs no echo)
+const ownWords = () => REVIEW.said && !C.INTENTS.some(x => x.label === REVIEW.said) ? REVIEW.said : '';
 
 // the engine's view after a move, from the mover's side
 async function afterMove(fen, uci, depth) {
@@ -122,7 +126,7 @@ function renderReview() {
     } else if (step === 'reveal') {
       if (!cmp) h += '<p class="note">' + esc(c.name) + ' is working through both moves with Stockfish…</p>';
       else {
-        const card = C.lessonCard(cmp, lens, REVIEW.intent);
+        const card = C.lessonCard(cmp, lens, REVIEW.intent, ownWords());
         h += (REVIEW.tryMsg ? '<p>' + esc(REVIEW.tryMsg) + '</p>' : '') + cardHTML(card) +
           '<div class="row" style="margin-top:8px"><button type="button" class="alt" id="rvLineMine">Play out ' + esc(cmp.mine.san) + '</button><button type="button" class="alt" id="rvLineBest">Play out ' + esc(cmp.better.san) + '</button><button type="button" class="alt" id="rvPlay">Play it from here vs ' + esc(c.name) + '</button></div>' +
           '<div class="msg co" style="max-width:none;margin-top:10px"><div class="who">' + esc(c.name) + '</div><div class="tx">' + esc(REVIEW.k % 2 === 0 ? card.close : (lens.think === 'line' ? 'Before the next one: in this position, which captures and checks would you have listed first? A few words is enough.' : 'Before the next one: looking at this position now, what would have caught your eye first? A few words is enough.')) + '</div></div>' +
@@ -183,12 +187,20 @@ async function reviewTry(u) {
   const m = RM(); REVIEW.tries++;
   REVIEW.tryMsg = 'Checking ' + C.sanOf(m.fen, u) + '…'; renderReview();
   try {
+    const san = C.sanOf(m.fen, u);
+    if (u === m.uci) { REVIEW.tries--; REVIEW.tryMsg = 'That is the move you played. Look for a different one.'; return renderReview(); }
     const b = await afterMove(m.fen, m.best, 12), t = u === m.best ? b : await afterMove(m.fen, u, 12);
     const lost = (C.winPct(b.cp, null) - C.winPct(t.cp, null));
-    const san = C.sanOf(m.fen, u);
     if (u === m.best || lost < 4) { REVIEW.tryMsg = (u === m.best ? 'Yes! ' + san + ' is the move.' : san + ' works too, about as well as ' + C.sanOf(m.fen, m.best) + '.') + ' Here is why it beats ' + m.san + '.'; return reviewReveal(); }
+    // judged against both: the move they played (is it an improvement?) and the best (is there more?)
+    const p = await afterMove(m.fen, m.uci, 12);
     const reply = t.pv[0] ? C.sanOf((() => { const c = C.load(m.fen); C.tryMove(c, u); return c.fen(); })(), t.pv[0]) : null;
-    REVIEW.tryMsg = 'Not quite: after ' + san + (reply ? ', they answer ' + reply : '') + ' and you are ' + C.stateWords(t.cp) + '. ' + (REVIEW.tries >= 2 ? 'Tap "Show me" whenever you like.' : 'One more try?');
+    const wT = C.stateWords(t.cp), wP = C.stateWords(p.cp), wB = C.stateWords(b.cp), vs = t.cp - p.cp;
+    const after = 'after ' + san + (reply ? ' and their best reply, ' + reply + ',' : '') + ' you are ' + wT;
+    const verdict = vs >= 60 ? 'Better than ' + m.san + ': ' + after + (wT !== wP ? ' instead of ' + wP : '') + '.'
+      : vs <= -60 ? 'Worse than ' + m.san + ', in fact: ' + after + '.'
+      : 'About the same as ' + m.san + ': ' + after + '.';
+    REVIEW.tryMsg = verdict + ' But there is a stronger move' + (wB !== wT ? ', one that keeps you ' + wB : '') + '. ' + (REVIEW.tries >= 2 ? 'Tap "Show me" whenever you like.' : 'One more try?');
   } catch (e) { REVIEW.tryMsg = 'Stockfish is busy; tap "Show me".'; }
   renderReview();
 }
@@ -227,4 +239,4 @@ function reviewEntryHTML(c) {
 }
 function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText };

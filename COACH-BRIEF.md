@@ -90,6 +90,13 @@ chess together, disagree, and want the argument settled with a reason.
 10. **Speak to how each person thinks.** A Magician (intuition) and a Mastermind (calculation) went wrong in
     different ways in the same position. The Mastermind's likely failure was which moves he chose to calculate
     (he looked only at blocks, never at moving the king); the Magician's is not checking the opponent's threats.
+11. **Never put words in their mouth, and never say anything untrue about the move.** From his first walkthrough
+    on his phone: he typed his reason in his own words, the app read it as "worried about my king", and the card
+    then talked about castling for a knight retreat. Say back what they typed. Only mention castling if they
+    castled, a falling piece if one falls, "it needed saving" if it was really attacked.
+12. **Judge an attempt against their move and the best one.** "Not quite… you are clearly better" was confusing:
+    his try (Bf4) was a real improvement on what he played (Nf3), just not the best (f4). Say both: better than
+    your move, and there is something stronger still.
 
 ## Where each point lives in the code
 
