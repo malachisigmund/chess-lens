@@ -104,6 +104,22 @@ The Coach tab pairs two parts, like the Director and the alien in Alien: Isolati
 - **Reply plans** (`replyPlan`): the Analyst decides the shape of each reply (e.g. acknowledge → one fix → one question when tilted); the model fills in the words.
 - **What works**: each homework records the skill it targets and that skill's score; after 10 more analysed games it is judged improved / same / worse, and results are tallied by kind (review, drill, opening, mindset, practice). The coach is told which kinds have worked for this player.
 
+## Safari and iPhone (WebKit bugs and what the app does about them)
+
+Checked against the WebKit bug tracker in December 2026. Each line: the bug, what it does to Chess Lens, the workaround.
+
+| WebKit bug | Effect here | What Chess Lens does |
+|---|---|---|
+| 311598: many small compute command buffers in flight can hang the iOS GPU queue, no error | the coach's reply never arrives; Send stuck | `gpuPlan` / `mergePasses` / `tuneGpu` in `src/coach.js`: on WebKit, consecutive compute passes are merged (64 kernels each, as WebKit recommends), no splitting into small command buffers; on iOS the prompt is read 256 tokens at a time (128 after a crash) with a wait for the GPU after each, so one command buffer is in flight. Every wait on the model also has a time limit (`untilAnswer`). |
+| 279691: a failed GPU command buffer destroys the device ("device lost: destroyed") | "Object has already been disposed" mid-reply | caught as a crash: built-in reply, the model is remembered as crashed on this device (`cl_coachCrashed`), the recommended pick skips it, "Use Tiny" offered |
+| 280929 (fix reverted), 300782: when memory runs out, iOS kills and reloads the page instead | a crash with no error at all | `inflight()` marker before model work; found on the next load, it is recorded in Crash details and counted against the model, unless the page was in the background (`pageDied`) |
+| (iPhone Safari's small graphics memory; Llama 3.2 1B crashed on the iPhones we know of) | Small crashes on its first prompt | iPhones start on Tiny (processor) unless a graphics model already worked on that phone |
+| 222097, 269777: Safari gives a page less WebAssembly memory after each reload | Tiny may fail to load | the error says so and how to free memory (close tabs, reopen Safari) |
+| 197050, 273827, 277615 (recovery added in 309386): Safari loses its IndexedDB connection | analysed games silently not saved | `DB.run` in `src/app.js` reopens the database and retries once; if it still fails, a notice says so with a Reload button |
+| 7-day cap on script-writable storage (Safari clears a site's data after 7 days of browsing without a visit; Home Screen web apps are exempt) | analysed games and the downloaded model disappear | `navigator.storage.persist()` after the first save; a web app manifest and Home Screen icon; a one-time tip on iPhone Safari after the first analysis (`homeTip`) |
+| Safari zooms into any text box under 16px (behaviour, not a bug) | the coach's box zoomed the page on tap | all text boxes are 16px |
+| 303203: WebGPU memory can grow in Safari's GPU process over a long session | not worked around: the page can't run code while Safari has it in the background, so it can't free the model there | |
+
 ## The 16 rows and their players
 
 Rows, poles, pole scores (`ax`), exemplars and suggested openings come from Chess.com's

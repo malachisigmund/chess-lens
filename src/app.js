@@ -27,41 +27,67 @@ const LS = {
   set(k, v) { try { localStorage.setItem('cl_' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const DB = (() => {
-  let dbp = null; const mem = { games: new Map(), raw: new Map() };
+  let dbp = null, warned = false, persistAsked = false; const mem = { games: new Map(), raw: new Map() };
   function open() {
     if (dbp) return dbp;
     dbp = new Promise(res => {
       try {
         const r = indexedDB.open('chesslens', 1);
         r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('games')) d.createObjectStore('games', { keyPath: 'key' }); if (!d.objectStoreNames.contains('raw')) d.createObjectStore('raw', { keyPath: 'key' }); };
-        r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null);
-      } catch (e) { res(null); }
+        r.onsuccess = () => { const d = r.result; d.onclose = () => { dbp = null; }; d.onversionchange = () => { try { d.close(); } catch (e) { } dbp = null; }; res(d); };
+        r.onerror = () => { dbp = null; res(null); }; r.onblocked = () => { dbp = null; res(null); };
+      } catch (e) { dbp = null; res(null); }
     });
     return dbp;
   }
+  // One request in its own transaction, tried a second time on a fresh connection: Safari can lose its connection
+  // to IndexedDB (after its storage process is killed, often while the page was in the background), and then every
+  // transaction fails until the database is opened again (WebKit bugs 197050, 273827, 277615; recovery added in 309386).
+  async function run(store, mode, make) {
+    for (let k = 0; k < 2; k++) {
+      const d = await open(); if (!d) break;
+      try {
+        const v = await new Promise((res, rej) => {
+          const t = d.transaction(store, mode), q = make(t.objectStore(store)); let val;
+          if (q) q.onsuccess = () => { val = q.result; };
+          t.oncomplete = () => res(val); t.onerror = () => rej(t.error || (q && q.error) || new Error('transaction failed')); t.onabort = () => rej(t.error || new Error('transaction aborted'));
+        });
+        return { ok: true, v };
+      } catch (e) {
+        dbp = null;
+        if (e && e.name === 'QuotaExceededError') { trouble('full'); return { ok: false }; }
+      }
+    }
+    trouble('lost'); return { ok: false };
+  }
+  // say so once, instead of quietly keeping games only in memory
+  function trouble(kind) {
+    if (warned) return; warned = true;
+    const t = kind === 'full' ? 'This device has no room left to save analysed games. They are kept until you close the page; freeing some storage lets Chess Lens save again.' : 'Safari lost its connection to your saved games, so new analyses are only kept until you close this page. Reloading the page reconnects it.';
+    try { const el = document.createElement('div'); el.className = 'dbnote'; el.setAttribute('role', 'status'); el.innerHTML = '<span></span> <button type="button" class="alt">Reload</button> <button type="button" class="alt">Dismiss</button>'; el.querySelector('span').textContent = t; const [rl, ds] = el.querySelectorAll('button'); rl.onclick = () => location.reload(); ds.onclick = () => el.remove(); if (kind === 'full') rl.remove(); document.body.appendChild(el); } catch (e) { }
+  }
   async function put(store, obj) {
     mem[store].set(obj.key, obj);
-    const d = await open(); if (!d) return;
-    try { await new Promise(res => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(obj); t.oncomplete = res; t.onerror = res; t.onabort = res; }); } catch (e) {}
+    const r = await run(store, 'readwrite', os => os.put(obj));
+    // ask once to keep this site's storage (Safari otherwise may clear it after 7 days of browsing without a visit;
+    // Firefox would show a permission prompt for this, so it is not asked there)
+    if (r.ok && !persistAsked) { persistAsked = true; try { if (navigator.storage && navigator.storage.persist && !/Firefox/.test(navigator.userAgent)) navigator.storage.persist().catch(() => { }); } catch (e) { } }
   }
   async function get(store, key) {
     if (mem[store].has(key)) return mem[store].get(key);
-    const d = await open(); if (!d) return null;
-    try { return await new Promise(res => { const q = d.transaction(store).objectStore(store).get(key); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; }
+    const r = await run(store, 'readonly', os => os.get(key)); return r.ok ? r.v || null : null;
   }
   async function all(store) {
-    const d = await open(); if (!d) return [...mem[store].values()];
-    try { return await new Promise(res => { const q = d.transaction(store).objectStore(store).getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([...mem[store].values()]); }); } catch (e) { return [...mem[store].values()]; }
+    const r = await run(store, 'readonly', os => os.getAll()); return r.ok ? r.v || [] : [...mem[store].values()];
   }
   // only one player's games: keys start with "user|"
   async function byUser(user) {
-    const d = await open(); if (!d) return [...mem.games.values()].filter(r => r.user === user);
-    try { return await new Promise(res => { const q = d.transaction('games').objectStore('games').getAll(IDBKeyRange.bound(user + '|', user + '|\uffff')); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); }); } catch (e) { return []; }
+    const r = await run('games', 'readonly', os => os.getAll(IDBKeyRange.bound(user + '|', user + '|￿')));
+    return r.ok ? r.v || [] : [...mem.games.values()].filter(x => x.user === user);
   }
   async function clear() {
     mem.games.clear(); mem.raw.clear();
-    const d = await open(); if (!d) return;
-    for (const s of ['games', 'raw']) { try { await new Promise(res => { const t = d.transaction(s, 'readwrite'); t.objectStore(s).clear(); t.oncomplete = res; t.onerror = res; }); } catch (e) {} }
+    for (const s of ['games', 'raw']) await run(s, 'readwrite', os => os.clear());
   }
   return { put, get, all, byUser, clear };
 })();
@@ -529,6 +555,19 @@ async function runAnalysis(user, games, depth) {
   const Rr = ensureReport(); const lay = currentLayer();
   $('#progText').textContent = done + ' new games analysed.' + (lay ? ' Your engine layer: ' + lay.name + ' (' + lay.gm + ').' : '') + ' Opening your report…';
   setTimeout(() => { location.hash = 'report'; }, 700);
+  if (done) homeTip();
+}
+// Safari clears a site's saved data (IndexedDB, the cache holding the coach's model) after 7 days of browsing
+// without a visit; a web app on the Home Screen is exempt. Said once, on iPhone and iPad Safari, after the first
+// games are saved. A Home Screen app keeps its own storage, so the games are analysed there once more.
+function homeTip() {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform || ''));
+  const standalone = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  if (!ios || standalone || LS.get('homeTip', null)) return;
+  LS.set('homeTip', Date.now());
+  const el = document.createElement('div'); el.className = 'dbnote'; el.setAttribute('role', 'status');
+  el.innerHTML = '<span>Tip: Safari clears a site\'s saved data after 7 days of browsing without visiting it, and that would include these analysed games. To keep them, add Chess Lens to your Home Screen (Share, then Add to Home Screen). The Home Screen app has its own storage, so analyse your games there once.</span> <button type="button" class="alt">Got it</button>';
+  el.querySelector('button').onclick = () => el.remove(); document.body.appendChild(el);
 }
 function liveSummary(user) {
   const list = gamesFor(user); if (!list.length) return;

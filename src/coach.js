@@ -46,6 +46,22 @@ function coachDiag(ev) { const d = LS.get('coachDiag', []) || []; d.push(ev); LS
 function diagText() {
   return (LS.get('coachDiag', []) || []).map(d => [d.at, d.model, d.phase, 'prompt about ' + d.tokens + ' tokens', d.retry ? 'retry with lighter settings' : 'first try', d.lost ? 'device lost: ' + (d.lost.reason || '?') + (d.lost.message ? ' "' + d.lost.message + '"' : '') : 'no device-lost report', 'error: ' + d.err, d.gpu, d.ua].filter(Boolean).join(' | ')).join('\n\n');
 }
+// When iPhone Safari runs out of memory it kills the page and reloads it, with no error the page can catch (WebKit's
+// "out of memory should lose the device" change was reverted, bug 280929; reload loops, bug 300782). So a marker is
+// written before heavy model work and cleared after: found on the next load, it means the page died during it.
+// Leaving the page normally clears it (pagehide); if the page was in the background, Safari may simply have closed
+// it to free memory for another app, which is not counted against the model.
+function inflight(m, phase) { try { LS.set('coachInflight', m && phase ? { model: m.id, cpu: !!m.cpu, phase, at: Date.now(), hidden: document.hidden } : null); } catch (e) { } }
+document.addEventListener('visibilitychange', () => { const f = LS.get('coachInflight', null); if (f && document.hidden && !f.hidden) { f.hidden = true; LS.set('coachInflight', f); } });
+addEventListener('pagehide', () => LS.set('coachInflight', null));
+(function pageDied() {
+  const f = LS.get('coachInflight', null); if (!f) return; LS.set('coachInflight', null);
+  const m = COACH_MODELS.find(x => x.id === f.model); if (!m || Date.now() - f.at > 30 * 60e3) return;
+  coachDiag({ at: new Date(f.at).toISOString().slice(0, 16).replace('T', ' '), model: m.cpu ? m.id : m.id + ' (graphics)', phase: (f.hidden ? 'Safari closed the page in the background while ' : 'the page reloaded while ') + f.phase, tokens: 0, retry: false, lost: null, err: f.hidden ? 'closed in the background' : 'page reloaded (out of memory)', gpu: '', ua: navigator.userAgent.slice(0, 170) });
+  if (f.hidden) return;
+  if (!m.cpu) { markModel(m.id, false); LS.set('coachGpuBad', { model: m.id, at: Date.now() }); }
+  COACH.reloaded = { label: m.label.split(' (')[0], phase: f.phase, cpu: !!m.cpu };
+})();
 function coachState() {
   const s = LS.get('coach', null) || {};
   return Object.assign({ notebook: { goals: [], struggles: [], notes: [], homework: [] }, chat: [], sessions: 0, model: null, lastSession: 0, player: null, history: [], seenIds: [], pending: null, works: {}, moodAt: 0 }, s);
@@ -179,47 +195,88 @@ function coachLimits() {
   if (COACH.compact) return { ctx: 1400, out: 260 };
   return COACH.dev && COACH.dev.mobile ? { ctx: 2048, out: 320 } : { ctx: 4096, out: 520 };
 }
-// WebLLM 0.2.89's runtime records every GPU dispatch between two syncs into ONE command buffer: reading a prompt
-// becomes hundreds of compute passes in a single submission. iPhone Safari's WebGPU does badly with huge or
-// numerous command buffers (WebKit bug 311598; WebKit's advice: about 64 passes each), and the device is lost.
-// On phones, submit every GPU_BATCH passes instead. Done by wrapping the runtime context's pendingEncoder: it is
-// only read at the start of a dispatch or copy, never while a compute pass is open, so flushing there is safe;
-// flushCommands also resets the per-dispatch uniform pool, as after any normal flush.
+// How the model's GPU work is submitted, per browser. WebLLM 0.2.89 records every kernel as its own compute pass,
+// all of them in one command buffer per GPU sync: reading a prompt is hundreds of passes in one go.
+// Safari (WebKit bug 311598, from the llama.cpp WebGPU port): on iOS the queue can hang with no error when many
+// small command buffers are in flight ("even two in flight could trigger it"); WebKit's advice is one command
+// buffer per sync, with consecutive compute passes merged into one (WebKit does not coalesce passes itself), and
+// the reporter found merging passes plus one command buffer in flight at a time stable. So on WebKit:
+//   - mergePasses: consecutive compute passes on an encoder share one real pass (up to 64 kernels each). In a
+//     compute pass every dispatch is its own usage scope, so results stay the same.
+//   - no splitting into small command buffers;
+//   - on iOS, the prompt is read in smaller pieces (each a bounded amount of GPU work), and each piece waits for
+//     the GPU to finish before the next is sent: one command buffer in flight.
+// Elsewhere on phones (Android), the earlier behaviour stays: a submit every 32 kernels.
 const GPU_BATCH = 32;
-function capGpuBatches(engine, n) {
-  let capped = 0;
+const isWebKit = () => isIOS() || (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|OPR|Android/.test(navigator.userAgent));
+function gpuPlan(dev, afterCrash) {
+  if (isWebKit()) return { merge: 64, split: 0, chunk: isIOS() ? (afterCrash ? 128 : 256) : 0, wait: isIOS() };
+  return { merge: 0, split: dev && dev.mobile ? (afterCrash ? 16 : GPU_BATCH) : (afterCrash ? 64 : 0), chunk: 0, wait: false };
+}
+const planText = o => [o.merge ? 'passes merged' : '', o.split ? 'submit every ' + o.split + ' kernels' : '', o.chunk ? 'prompt read ' + o.chunk + ' tokens at a time' : '', o.wait ? 'one command buffer in flight' : ''].filter(Boolean).join(', ') || 'standard';
+// runs where the model runs (in its worker, or on the page): written to be copied into the worker's source
+function mergePasses(max) {
+  const G = typeof self !== 'undefined' ? self : window, E = G.GPUCommandEncoder && G.GPUCommandEncoder.prototype;
+  if (!E) return false; if (E.__clMerged) return true;
+  const begin = E.beginComputePass;
+  const close = enc => { const o = enc.__clOpen; if (o) { enc.__clOpen = null; o.pass.end(); } };
+  E.beginComputePass = function (desc) {
+    if (desc && desc.timestampWrites) { close(this); return begin.call(this, desc); }
+    let o = this.__clOpen;
+    if (!o || o.n >= max) { close(this); o = this.__clOpen = { pass: begin.call(this, desc), n: 0 }; }
+    o.n++; const p = o.pass;
+    // a stand-in for one pass: its commands go to the shared pass, and end() leaves that pass open for the next
+    return { label: '', setPipeline: x => p.setPipeline(x), setBindGroup: (...a) => p.setBindGroup(...a), dispatchWorkgroups: (...a) => p.dispatchWorkgroups(...a), dispatchWorkgroupsIndirect: (...a) => p.dispatchWorkgroupsIndirect(...a), pushDebugGroup: x => p.pushDebugGroup(x), popDebugGroup: () => p.popDebugGroup(), insertDebugMarker: x => p.insertDebugMarker(x), end() { } };
+  };
+  // anything else recorded on the encoder (a copy, finishing it) closes the shared pass first
+  for (const k of ['copyBufferToBuffer', 'copyBufferToTexture', 'copyTextureToBuffer', 'copyTextureToTexture', 'clearBuffer', 'resolveQuerySet', 'beginRenderPass', 'writeTimestamp', 'pushDebugGroup', 'popDebugGroup', 'insertDebugMarker', 'finish']) {
+    const f = E[k]; if (typeof f !== 'function') continue;
+    E[k] = function (...a) { close(this); return f.apply(this, a); };
+  }
+  E.__clMerged = true; return true;
+}
+function tuneGpu(engine, o) {
+  let n = 0;
   try {
     for (const p of engine.loadedModelIdToPipeline.values()) {
-      const ctx = p && p.tvm && p.tvm.lib && p.tvm.lib.webGPUContext;
-      if (!ctx || ctx.__clCapped || typeof ctx.flushCommands !== 'function' || !('pendingDispatchCount' in ctx)) continue;
-      let enc = ctx.pendingEncoder || null, inFlush = false;
-      Object.defineProperty(ctx, 'pendingEncoder', {
-        configurable: true,
-        get() { if (enc && !inFlush && this.pendingDispatchCount >= n) { inFlush = true; try { this.flushCommands(); } finally { inFlush = false; } } return enc; },
-        set(v) { enc = v; }
-      });
-      ctx.__clCapped = n; capped++;
+      const ctx = p && p.tvm && p.tvm.lib && p.tvm.lib.webGPUContext; if (!ctx) continue;
+      // a submit every o.split kernels: wraps the runtime's pendingEncoder, which is only read at the start of a
+      // kernel or copy, so flushing there is safe (flushCommands also resets the per-kernel uniform pool)
+      if (o.split && !ctx.__clCapped && typeof ctx.flushCommands === 'function' && 'pendingDispatchCount' in ctx) {
+        let enc = ctx.pendingEncoder || null, inFlush = false;
+        Object.defineProperty(ctx, 'pendingEncoder', { configurable: true, get() { if (enc && !inFlush && this.pendingDispatchCount >= o.split) { inFlush = true; try { this.flushCommands(); } finally { inFlush = false; } } return enc; }, set(v) { enc = v; } });
+        ctx.__clCapped = o.split;
+      }
+      // the prompt in smaller pieces (any size up to the compiled one is valid)
+      if (o.chunk && p.prefillChunkSize > o.chunk) p.prefillChunkSize = o.chunk;
+      // after each piece: submit it and wait for the GPU, so only one command buffer is ever in flight
+      if (o.wait && !p.__clWait && typeof p.embedAndForward === 'function' && typeof ctx.flushCommands === 'function') {
+        const f = p.embedAndForward; p.__clWait = true;
+        p.embedAndForward = async function (...a) { const r = await f.apply(this, a); try { ctx.flushCommands(); await ctx.device.queue.onSubmittedWorkDone(); } catch (e) { } return r; };
+      }
+      n++;
     }
   } catch (e) { }
-  return capped;
+  return n;
 }
 
 // The graphics model runs in a Web Worker, so loading it and writing replies never freezes the page (tabs, board,
 // buttons all stay responsive). The worker is a tiny module made on the fly: it loads WebLLM and answers the
-// page's WebWorkerMLCEngine. Two extra messages: 'cap' (batch limit, see capGpuBatches) and 'lost' (why the
-// graphics device was lost). Browsers that can't run it fall back to running the model on the page itself.
-function workerSrc() {
+// page's WebWorkerMLCEngine. Two extra messages: 'tune' (how GPU work is submitted, see gpuPlan) and 'lost' (why
+// the graphics device was lost). Browsers that can't run it fall back to running the model on the page itself.
+function workerSrc(merge) {
   return 'import * as webllm from ' + JSON.stringify(WEBLLM_URL) + ';\n' +
+    mergePasses.toString() + '\n' + (merge ? 'mergePasses(' + (+merge) + ');\n' : '') +
     'const h = new webllm.WebWorkerMLCEngineHandler();\n' +
     'try { if (self.GPUAdapter && GPUAdapter.prototype.requestDevice) { const rd = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...a) { const d = await rd.apply(this, a); try { d.lost.then(i => self.postMessage({ cl: "lost", reason: i && i.reason, message: i && i.message })); } catch (e) { } return d; }; } } catch (e) { }\n' +
-    capGpuBatches.toString() + '\n' +
-    'self.onmessage = e => { const m = e.data; if (m && m.cl === "cap") { self.postMessage({ cl: "capped", n: capGpuBatches(h.engine, m.n) }); return; } h.onmessage(e); };\n';
+    tuneGpu.toString() + '\n' +
+    'self.onmessage = e => { const m = e.data; if (m && m.cl === "tune") { self.postMessage({ cl: "tuned", n: tuneGpu(h.engine, m.o) }); return; } h.onmessage(e); };\n';
 }
 async function makeGpuEngine(webllm, id, dev, onProgress) {
   if (typeof Worker !== 'undefined' && !LS.get('coachNoWorker', null)) {
     let w = null;
     try {
-      w = new Worker(URL.createObjectURL(new Blob([workerSrc()], { type: 'text/javascript' })), { type: 'module' });
+      w = new Worker(URL.createObjectURL(new Blob([workerSrc(gpuPlan(dev).merge)], { type: 'text/javascript' })), { type: 'module' });
       const eng = new webllm.WebWorkerMLCEngine(w, { initProgressCallback: onProgress });
       const inner = w.onmessage; eng.__notes = [];
       w.onmessage = ev => { const m = ev.data; if (m && m.cl) { if (m.cl === 'lost') COACH.lost = { at: Date.now(), reason: m.reason, message: m.message }; else eng.__notes.forEach(f => f(m)); return; } inner(ev); };
@@ -232,16 +289,20 @@ async function makeGpuEngine(webllm, id, dev, onProgress) {
       COACH.loadingWorker = null; try { w && w.terminate(); } catch (e2) { }
       // the model itself may not fit: let the caller try a smaller one. Anything else (the worker or its
       // import failed): run on the page instead, and remember that for next time.
-      if (!/^worker:/.test(e.message || '') && !/import|module|Worker/i.test(e.message || '')) throw e;
+      // (a worker without WebGPU counts as the worker failing, not the model)
+      if (!/^worker:/.test(e.message || '') && !/import|module|Worker|WebGPU|navigator\.gpu|requestAdapter/i.test(e.message || '')) throw e;
       LS.set('coachNoWorker', { at: Date.now(), why: String(e.message || e).slice(0, 120) });
     }
   }
   COACH.worker = false;
+  if (gpuPlan(dev).merge) mergePasses(gpuPlan(dev).merge);
   return webllm.CreateMLCEngine(id, { initProgressCallback: onProgress }, chatOptsFor(dev));
 }
-function capEngine(eng, n) {
-  if (!eng.__worker) return Promise.resolve(capGpuBatches(eng, n));
-  return new Promise(res => { const f = m => { if (m.cl === 'capped') { eng.__notes = eng.__notes.filter(x => x !== f); res(m.n); } }; eng.__notes.push(f); eng.__worker.postMessage({ cl: 'cap', n }); setTimeout(() => res(0), 3000); });
+function tuneEngine(eng, o) {
+  COACH.tune = o;
+  if (!o.split && !o.chunk && !o.wait) return Promise.resolve(0);
+  if (!eng.__worker) return Promise.resolve(tuneGpu(eng, o));
+  return new Promise(res => { const f = m => { if (m.cl === 'tuned') { eng.__notes = eng.__notes.filter(x => x !== f); res(m.n); } }; eng.__notes.push(f); eng.__worker.postMessage({ cl: 'tune', o }); setTimeout(() => res(0), 3000); });
 }
 function dropEngine(eng) {
   if (!eng) return Promise.resolve();
@@ -263,11 +324,15 @@ async function wakeCpu(note) {
   try {
     const mod = await import(WLLAMA_URL);
     const w = new mod.Wllama({ default: WLLAMA_WASM });
+    inflight(CPU_MODEL, 'loading the model');
     await w.loadModelFromHF({ repo: CPU_MODEL.repo, file: CPU_MODEL.file }, { n_ctx: 3072, n_gpu_layers: 0, progressCallback: ({ loaded, total }) => { COACH.msg = (note ? note + ' ' : '') + 'Downloading the processor model (one time only): ' + Math.round(100 * loaded / Math.max(1, total)) + '% of ' + (total / 1e9).toFixed(2) + ' GB'; updCoachStatus(); } });
-    COACH.engine = { cpu: w }; COACH.model = CPU_MODEL; COACH.status = 'ready'; COACH.msg = '';
+    inflight(null); COACH.engine = { cpu: w }; COACH.model = CPU_MODEL; COACH.status = 'ready'; COACH.msg = '';
     const s = coachState(); s.model = CPU_MODEL.id; greetOnWake(s); saveCoach(s);
   } catch (e) {
-    COACH.engine = null; COACH.status = 'builtin'; COACH.msg = 'The processor model could not load here (' + String(e.message || e).slice(0, 120) + '), so your coach uses the built-in mode.';
+    inflight(null);
+    // Safari gives a page less and less WebAssembly memory after each reload (WebKit bugs 222097, 269777)
+    const mem = /memory|RangeError|allocat/i.test(String(e && (e.name + ' ' + e.message)));
+    COACH.engine = null; COACH.status = 'builtin'; COACH.msg = mem ? 'The processor model ran out of memory. Safari can hold on to memory from earlier visits to this page: closing other tabs, or quitting and reopening Safari, usually frees enough. Until then your coach uses the built-in mode.' : 'The processor model could not load here (' + String(e.message || e).slice(0, 120) + '), so your coach uses the built-in mode.';
   }
   renderCoach();
 }
@@ -298,12 +363,14 @@ async function wakeCoach0(modelId, was) {
     try {
       COACH.msg = 'Downloading ' + m.label + '… (one time only; it is cached on this device)'; updCoachStatus();
       await dropEngine(COACH.engine); COACH.engine = null; COACH.convo = null;
+      inflight(m, 'loading the model');
       COACH.engine = await makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = p.text; updCoachStatus(); });
-      COACH.capped = dev.mobile ? await capEngine(COACH.engine, GPU_BATCH) : 0;
+      COACH.capped = await tuneEngine(COACH.engine, gpuPlan(dev)); inflight(null);
       COACH.model = m; COACH.status = 'ready'; COACH.msg = ''; COACH.speed = null;
       const s = coachState(); s.model = m.id; greetOnWake(s); saveCoach(s);
       renderCoach(); return;
     } catch (e) {
+      inflight(null);
       COACH.msg = m.label + ' did not fit on this device (' + String(e.message || e).slice(0, 120) + '). Trying a smaller one…'; updCoachStatus();
       await dropEngine(COACH.engine);
       COACH.engine = null;
@@ -343,7 +410,7 @@ async function reviveGpu(name) {
   try { COACH.engine = await Promise.race([makeGpuEngine(webllm, mlcId(m, dev.f16), dev, p => { COACH.msg = 'Restarting ' + name + ': ' + p.text; updCoachStatus(); }), hung]); }
   finally { clearTimeout(tm); }
   // after a crash, smaller batches still, on any device
-  COACH.capped = await capEngine(COACH.engine, dev.mobile ? 16 : 64);
+  COACH.capped = await tuneEngine(COACH.engine, gpuPlan(dev, true));
   COACH.msg = ''; updCoachStatus();
 }
 
@@ -842,28 +909,29 @@ async function coachSay0(tc, text, opening) {
       const onVis = () => { if (document.hidden) COACH.hiddenDuring = true; }; document.addEventListener('visibilitychange', onVis);
       gen = COACH.gen;
       const firstMs = cpu ? 300e3 : COACH.dev && COACH.dev.mobile ? 150e3 : 120e3, gapMs = cpu ? 90e3 : 60e3;
+      inflight(COACH.model, got ? 'writing a reply' : 'reading the prompt');
       const chunks = guarded(await untilAnswer(cpu ? COACH.engine.cpu.createChatCompletion(req) : COACH.engine.chat.completions.create(req), firstMs, 'starting'), firstMs, gapMs);
       for await (const ch of chunks) {
         const c0 = ch.choices && ch.choices[0], t = (c0 && c0.delta && c0.delta.content) || '';
-        if (t) { if (!tFirst) tFirst = performance.now(); got++; raw += t; entry.text = raw; updLastBubble(raw); }
+        if (t) { if (!tFirst) { tFirst = performance.now(); inflight(COACH.model, 'writing a reply'); } got++; raw += t; entry.text = raw; updLastBubble(raw); }
         if (c0 && c0.finish_reason) finish = c0.finish_reason;
         if (ch.usage) usage = ch.usage;
       }
       // the exact text the model wrote goes back into the transcript, so next turn it can carry on from its memory
-      document.removeEventListener('visibilitychange', onVis);
+      document.removeEventListener('visibilitychange', onVis); inflight(null);
       cv.msgs.push(userMsg, { role: 'assistant', content: raw });
       noteSpeed(usage, t0, tFirst, performance.now(), got, cv);
       if (COACH.model && !COACH.model.cpu) { markModel(COACH.model.id, true); if (LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); } // it works here
     } else entry.text = builtinReply(tc.c, B, text);
     break;
   } catch (e0) {
-    let e = e0;
+    let e = e0; inflight(null);
     // the model was switched or restarted while this reply ran: not a crash, just finish with the built-in coach
     if (gen !== COACH.gen) { entry.text = entry.text || builtinReply(tc.c, B, text); break; }
     const gpu = COACH.model && !COACH.model.cpu, dead = gpu && deadEngine(e), stalled = /stalled/.test(String(e && e.message));
     // the processor model stopped answering: end it, so the next reply doesn't queue behind it forever
     if (!gpu && stalled) { const old = COACH.engine; COACH.engine = null; dropEngine(old); COACH.status = 'builtin'; COACH.msg = 'The processor model stopped answering. Tap Wake to start it again.'; renderCoach(); }
-    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? (COACH.worker ? 'in a worker' : 'on the page') + ', batches ' + (COACH.capped ? 'split' : 'not split') + ', f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
+    if (gpu) coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: mlcId(COACH.model, COACH.dev && COACH.dev.f16), phase: got ? 'crashed while writing (' + got + ' pieces out)' : 'crashed while reading the prompt', tokens: Math.round(promptChars / 4), retry: attempt > 0, lost: COACH.lost && Date.now() - COACH.lost.at < 120e3 ? COACH.lost : null, err: String(e.message || e).slice(0, 160), gpu: COACH.dev ? (COACH.worker ? 'in a worker' : 'on the page') + ', GPU work: ' + planText(COACH.tune || {}) + ', f16 ' + !!COACH.dev.f16 + ', maxBuffer ' + Math.round((COACH.dev.maxBuf || 0) / 1048576) + ' MB, maxBinding ' + Math.round((COACH.dev.maxBind || 0) / 1048576) + ' MB' : '', ua: navigator.userAgent.slice(0, 170) });
     // the graphics device was lost (on phones, usually memory): restart from the cached files with lighter settings
     // (shorter prompt, smaller context) and try the same reply once more
     // One restart with lighter settings, unless this is a phone where the model has never worked: there a crash on
@@ -946,6 +1014,7 @@ function renderCoach() {
     '<p class="note" id="coachAdvice"' + (sizeAdvice() ? '' : ' hidden') + '>' + esc(sizeAdvice()) + '</p>' +
     (COACH.status === 'ready' ? '<details><summary class="note">Change model</summary><div class="row"><select id="coachModel" style="max-width:340px">' + COACH_MODELS.map(m => '<option value="' + m.id + '"' + (COACH.model && COACH.model.id === m.id ? ' selected' : '') + '>' + esc(m.label) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Switch</button></div><p class="note">A model you have used before loads from this device; a new one downloads once.</p></details>' : '') +
     (COACH.status === 'asleep' || COACH.status === 'builtin' ? '<p class="note">' + esc(c.name) + ' runs on a small open AI model inside your browser: free, no account or key, and your games never leave this device. The model is a one-time download, cached afterwards. Chess Lens picks the size for this device; you can change it.</p><div class="row"><select id="coachModel" style="max-width:340px"><option value="">' + esc(recLabel()) + '</option>' + COACH_MODELS.map(m => '<option value="' + m.id + '">' + esc(m.label + (crashedHere()[m.id] ? ' (crashed on this device)' : '')) + '</option>').join('') + '</select><button type="button" class="go" id="coachWake">Wake ' + esc(c.name) + '</button>' + (COACH.status !== 'builtin' ? '<button type="button" class="alt" id="coachBuiltin">Use the built-in coach</button>' : '') + '</div>' : '') +
+    (COACH.reloaded && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the page reloaded while ' + esc(COACH.reloaded.label) + ' was ' + esc(COACH.reloaded.phase) + '. That is Safari closing a page that uses too much memory.' + (COACH.reloaded.cpu ? ' Closing other tabs frees memory for it.' : '') + '</p>' : '') +
     (bad && (COACH.status === 'asleep' || COACH.status === 'builtin') ? '<p class="note">Last time, the graphics model crashed on this device. Tiny runs on the processor instead: slower, but it doesn\'t use the graphics chip.</p><div class="row"><button type="button" class="go" id="coachUseCpu">Use Tiny</button></div>' : '') +
     (diag ? '<details><summary class="note">Crash details</summary><pre id="coachDiagTx" style="white-space:pre-wrap;font-size:12px;user-select:text">' + esc(diagText()) + '</pre><button type="button" class="alt" id="coachDiagCopy">Copy crash details</button></details>' : '') +
     '</div>' +

@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Chess Lens</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Chess Lens">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#24503a">
 <meta name="claude:search" content="A personal chess analysis app for Chess.com games. Enter a username and a minimum rating, and a built-in engine reviews every matching game, then shows strengths, weaknesses and the behaviour behind mistakes against similarly rated opponents, a chess personality test, swappable grandmaster style layers, puzzle themes to train and master-game lessons. It looks like a green chessboard-themed dashboard with an interactive board, in the spirit of game review and insights tools.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
@@ -16,7 +22,7 @@ h1,h2,h3{font-family:Outfit,Inter,system-ui,sans-serif;line-height:1.08;margin:0
 h1{font-size:clamp(32px,8vw,48px)}h2{font-size:clamp(24px,5.5vw,32px)}h3{font-size:19px}
 p{margin:.3em 0 .8em}a{color:var(--you)}small,.mute{color:var(--mute)}
 pre,.scroll{overflow-x:auto}code{overflow-wrap:anywhere}html{scroll-padding-top:72px}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}textarea{font-size:16px}
 button{min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:0 16px;cursor:pointer;font-weight:600}
 button.go{background:var(--accent);border-color:transparent;color:#fff}button.alt{background:var(--field);color:var(--fieldInk);border-color:transparent}
 button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--you);outline-offset:2px}
@@ -46,6 +52,7 @@ nav.tabs a.dot::after{content:"";position:absolute;top:6px;right:22%;width:8px;h
 .gauge .gt{position:relative;height:8px;border-radius:4px;background:rgba(127,127,127,.18);overflow:hidden}
 .gauge .gt i{position:absolute;top:0;bottom:0;left:0;background:var(--you);border-radius:4px}
 .gauge .gv{opacity:.75}
+.dbnote{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 10px);z-index:60;max-width:640px;margin:0 auto;background:var(--card);color:var(--ink);border:1px solid var(--accent);border-radius:14px;padding:10px 12px;font-size:14px;box-shadow:0 8px 28px rgba(0,0,0,.28);display:flex;flex-wrap:wrap;gap:8px;align-items:center}.dbnote span{flex:1 1 220px}
 </style>
 <style>
 /*PIECES*/
@@ -126,7 +133,7 @@ nav.tabs a.on{color:var(--ink)}nav.tabs a.on svg{color:var(--accent)}
       <p id="importWhy">This copy of the app can't connect to Chess.com directly, so load your monthly game files instead. Tap a month to download it from Chess.com, then come back and choose the files.</p>
       <div class="months" id="monthLinks"></div>
       <label style="font-weight:600">Choose .pgn files<input type="file" id="pgnFiles" accept=".pgn,text/plain,application/x-chess-pgn" multiple style="padding-top:9px"></label>
-      <details style="margin-top:10px"><summary>Or paste PGN text</summary><textarea id="pgnPaste" rows="5" style="width:100%;margin-top:8px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:14px/1.4 ui-monospace,monospace;padding:10px"></textarea><button type="button" id="pasteBtn" style="margin-top:8px">Use pasted games</button></details>
+      <details style="margin-top:10px"><summary>Or paste PGN text</summary><textarea id="pgnPaste" rows="5" style="width:100%;margin-top:8px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:16px/1.4 ui-monospace,monospace;padding:10px"></textarea><button type="button" id="pasteBtn" style="margin-top:8px">Use pasted games</button></details>
     </div>
     <div class="card" style="margin-top:18px">
       <h3>About the engine</h3>
