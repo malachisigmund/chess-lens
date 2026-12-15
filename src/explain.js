@@ -531,7 +531,7 @@ function judgeIntent(key, cmp, tone) {
    that style's top quarter (STYLE_Q: 25th/75th/90th percentile of fit over 2,273 moves: the candidates of 62
    test positions and every move of 25 games around 900). The facts never change with style; what changes is
    which moments are worth a lesson, the cure for a mistake, and what counts as playing well. */
-const STYLE_Q = { anaconda: [-0.83, 1.40, 3.34], artist: [-0.64, 1.27, 3.07], assassin: [-0.71, 1.27, 3.77], caveman: [-0.87, 1.70, 3.41], grappler: [-0.45, 1.02, 4.25], inventor: [-0.65, 1.44, 3.78], jester: [-0.66, 1.02, 2.44], machine: [-0.72, 1.61, 4.29], madscientist: [-0.58, 0.69, 2.20], magician: [-0.59, 1.33, 3.93], mastermind: [-0.60, 1.23, 4.01], professor: [-0.72, 1.35, 3.14], romantic: [-0.77, 1.28, 2.88], swindler: [-0.64, 1.52, 4.35], technician: [-0.73, 1.50, 3.82], wildcard: [-0.58, 1.19, 3.60] };
+const STYLE_Q = { anaconda: [-0.52, 0.5, 1.05], artist: [-0.54, 0.64, 1.49], assassin: [-0.46, 0.56, 1.61], caveman: [-0.61, 0.7, 1.41], grappler: [-0.27, 0.42, 2.01], inventor: [-0.34, 0.6, 1.62], jester: [-0.43, 0.28, 0.84], machine: [-0.37, 0.67, 2.05], madscientist: [-0.41, 0.28, 0.82], magician: [-0.21, 0.4, 1.31], mastermind: [-0.46, 0.73, 1.75], professor: [-0.58, 0.53, 1.61], romantic: [-0.5, 0.49, 1.11], swindler: [-0.31, 0.67, 1.98], technician: [-0.52, 0.8, 2.09], wildcard: [-0.39, 0.57, 1.43] };
 const VALUE = { attack: 'going for their king', initiative: 'keeping the initiative', risk: 'taking a calculated risk', prophylaxis: 'stopping their idea first', structure: 'improving your pawn structure', space: 'gaining space', activity: 'making a piece more active', simplify: 'trading into a position you control', safety: 'keeping everything protected', tension: 'keeping the tension' };
 // what a style values most: its largest weight (the cures are written for these)
 function styleValues(layerId) { const L = C.layerFor && C.layerFor(layerId); return L ? Object.entries(L.w).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([d]) => d) : []; }
@@ -541,7 +541,7 @@ function styleFit(fen, uci, layerId, F0) {
   // top: which of the style's three main values the move expresses most (none if it expresses none of them)
   const z = C.zIntent(it.x), main = styleValues(layerId).slice(0, 3); let fit = 0, top = null, topV = 0;
   for (const d of C.DIMS) { const v = (L.w[d] || 0) * z[d]; fit += v; if (main.includes(d) && v > topV) { topV = v; top = d; } }
-  const q = STYLE_Q[layerId] || [-0.7, 1.3, 3.5];
+  const q = STYLE_Q[layerId] || [-0.3, 0.45, 1.2];
   return { fit, top, level: fit >= q[2] ? 'strong' : fit >= q[1] ? 'in' : fit <= q[0] ? 'against' : 'neutral', q };
 }
 // The cure for a mistake, in the style's own terms: how a player who values X stops this kind of mistake while

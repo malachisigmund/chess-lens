@@ -12,12 +12,14 @@ function playLevel() {
 // The coach's move at the chosen strength, in its own style: core3.js humanMove (how far it looks and how much it
 // lets slip come from the strength; which move of that quality, from its layer, as on the Style tab).
 // the move your coach would recommend here: its own style's pick among the near-best moves (see review.js styleBest)
+// the coach's mood this game, for a coach that has moods (the Wildcard): drawn when the game starts
+function moodTilt() { const G = PLAY.game; return G && G.mood ? G.mood.tilt : null; }
 function coachBestLine(fen, lines) {
-  const L = currentLayer(), p = L && lines && lines.length ? C.layerPick(fen, lines, L.id) : null;
+  const L = currentLayer(), p = L && lines && lines.length ? C.layerPick(fen, lines, L.id, { tilt: moodTilt() }) : null;
   return (p && lines.find(l => l.pv && l.pv[0] === p.uci)) || lines[0];
 }
 function coachMove(fen, lines, elo) {
-  const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null });
+  const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null, tilt: moodTilt() });
   return m ? m.uci : lines[0].pv[0];
 }
 // Positions from the games of the two players behind your style (the Train tab's "Think like" decisions: several
@@ -48,7 +50,7 @@ function coachLine(kind, extra) {
   const mode = c.grading ? c.grading.mode : 'mirror';
   const lines = {
     start: c.name + ': ' + (extra || 'Let\'s play.') + ' ' + c.pushes[Math.floor(Math.random() * c.pushes.length)] + '.',
-    blunder: mode === 'exact' ? c.name + ': No. That loses ' + extra + '. Take it back and find better.' : mode === 'growth' ? c.name + ': Careful, that drops ' + extra + '. Want to try another move?' : c.name + ': Hold on. That move gives away ' + extra + '. Take it back?',
+    blunder: mode === 'exact' ? c.name + ': No. That loses ' + extra + '. Take it back and find better.' : mode === 'growth' ? c.name + ': Careful, that drops ' + extra + '. Want to try another move?' : mode === 'spirit' ? c.name + ': Keep the idea, but not like that: it gives away ' + extra + '. Find a sound way to play it?' : mode === 'pressure' ? c.name + ': That gives away ' + extra + '. When it gets hard, find the move that holds. Take it back?' : c.name + ': Hold on. That move gives away ' + extra + '. Take it back?',
     mistake: c.name + ': There was something better there. We\'ll look at it afterwards.',
     good: c.name + ': Good move.',
     end: c.name + ': ' + (extra || 'Good game.') + ' Let\'s look at the key moments.'
@@ -100,6 +102,8 @@ async function playStart(opts) {
   const ch = C.load(opts.fen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'); if (!ch) return;
   const you = opts.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : opts.color;
   PLAY.game = { gm: opts.gm || null, startFen: ch.fen(), fen: ch.fen(), you, elo: opts.elo, teach: opts.teach, label: opts.label || 'New game', moves: [], fens: [ch.fen()], evals: [], takebacks: 0, hints: 0, hintStep: 0, over: null, talk: coachLine('start', opts.gm ? 'A position from ' + opts.gm.name + '\'s games, where several moves were fine. Play the one you would choose, and I will tell you theirs.' : opts.label && opts.label !== 'New game' ? 'From your game: ' + opts.label + '.' : null) };
+  const tc0 = theCoach(), moods = tc0 && tc0.c.moods;
+  if (moods && moods.length) { PLAY.game.mood = moods[Math.floor(Math.random() * moods.length)]; PLAY.game.talk = tc0.c.name + ': ' + PLAY.game.mood.say + ' ' + PLAY.game.talk.replace(tc0.c.name + ': ', ''); }
   PLAY.on = true; renderPlay();
   await playTurn();
 }

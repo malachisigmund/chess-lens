@@ -5113,13 +5113,28 @@ function priorTol(ax) { const [A, E, , S] = ax; return Math.max(1.2, Math.min(4.
 /* weights fitted from each grandmaster's real choices are merged in from layers.json when available */
 let FITTED = {}, SCALE = null, AVG = null;
 let SACREF = null;
-function setFitted(obj) { FITTED = (obj && obj.fitted) || {}; SCALE = (obj && obj.scale) || null; AVG = (obj && obj.avg) || null; SACREF = (obj && obj.sacRef) || null; }
+function setFitted(obj) { MEANS = null; FITTED = (obj && obj.fitted) || {}; SCALE = (obj && obj.scale) || null; AVG = (obj && obj.avg) || null; SACREF = (obj && obj.sacRef) || null; }
 function sacRef() { return SACREF; }
 function normTo(w, n) { const L = Math.sqrt(DIMS.reduce((a, d) => a + (w[d] || 0) ** 2, 0)) || 1; return Object.fromEntries(DIMS.map(d => [d, (w[d] || 0) / L * n])); }
 // layer = personality profile (60%) + what masters in general prefer among equal moves (25%) + this master's own deviations
+// BLEND_P: how much the row's prior (from its four axes) counts against its two players' fitted choices, using only
+// what is distinctive about the row (CENTER below). Measured held out (tools/fitrows.js TUNE, 5 folds): how often each
+// coach, run as the app runs it, picks its players' move among the near-equal ones, and on the 62 test positions how
+// often two coaches pick the same move. The uncentered prior at 0.6: 45.8%, 77% alike. Centered at 0.6 (used): 46.6%,
+// 58% alike. No prior: 48.4%, 61% alike, but rows lose their identity (the Caveman's top value becomes safety). The
+// centered prior keeps each row's own lean for about 2 points of fidelity.
+let BLEND_P = 0.6;
+// CENTER: use only what is distinctive about the row's prior (the prior minus its mean over the 16 rows); the shared part
+// of the prior is the same for every coach, so it only makes the coaches alike
+let CENTER = 1, PRIOR_MEAN = null;
+function priorMean() {
+  if (PRIOR_MEAN) return PRIOR_MEAN;
+  const ps = PERSONALITIES.map(p => normTo(priorWeights(p.ax), 1.6));
+  return (PRIOR_MEAN = Object.fromEntries(DIMS.map(d => [d, ps.reduce((a, v) => a + v[d], 0) / ps.length])));
+}
 function blend(prior, fit) {
-  const p = normTo(prior, 1.6), a = AVG ? normTo(AVG, 1.6) : null;
-  return Object.fromEntries(DIMS.map(d => [d, 0.6 * p[d] + (a ? 0.25 * a[d] : 0) + (fit && AVG ? 0.6 * (fit.w[d] - AVG[d]) : 0)]));
+  const p0 = normTo(prior, 1.6), m = CENTER ? priorMean() : null, p = m ? Object.fromEntries(DIMS.map(d => [d, p0[d] - m[d]])) : p0, a = AVG ? normTo(AVG, 1.6) : null;
+  return Object.fromEntries(DIMS.map(d => [d, BLEND_P * p[d] + (a ? 0.25 * a[d] : 0) + (fit && AVG ? 0.6 * (fit.w[d] - AVG[d]) : 0)]));
 }
 // Match a profile to a row: your side of each axis picks the row (as in Chess.com's quiz). ax = [attacking, emotional,
 // intuitive, studious], each -1..1. score = how strongly you sit on that row's side of each axis (max 4);
@@ -5132,17 +5147,57 @@ function rankRows(ax) {
 }
 // Every layer has the same structure: its weights, plus a sharp-position and a quiet-position variant,
 // each fitted on its two players' own choices (layers.json "fitted", keyed by layer id).
+// Spread: every coach's weights share a large common part (the average of all players, and what the four axes have in
+// common), and that part makes coaches pick the same moves. Each weight vector is pushed away from the mean of all 16
+// coaches (of the same mode) by SPREAD times its own difference from it, then scaled back to its own size: what is
+// distinctive about a coach counts for more, what every coach shares for less. Tuned in tools (HOW-STYLE-WORKS.md).
+let SPREAD = 0.4, MEANS = null;
+// FITTED_LOSS: how much each coach gives up for style. 0: a fixed 0.35 for every coach. 1: the rate its own players
+// traded win-% points for style (the fit's loss weight, layers.json lossW): masters treat soundness as nearly everything,
+// so the style becomes a tie-break and the coaches stop differing. 2 (used): 0.35 on average, scaled per coach by how much
+// its players traded compared with the other rows' players (Grappler, Swindler, Mad Scientist the most, Assassin the least).
+let FITTED_LOSS = 2;
+function setSpread(k, p, fl, c) { SPREAD = k; if (p != null) BLEND_P = p; if (fl != null) FITTED_LOSS = fl; if (c != null) CENTER = c; MEANS = null; }
+function getSpread() { return [SPREAD, BLEND_P, FITTED_LOSS, CENTER]; }
+// the loss weight for weights w: the fitted rate (for weights of size 1.6) scaled to w's size, or the fixed 0.35
+function lossWFor(f, w, main) {
+  if (!FITTED_LOSS || !f || f.lossW == null) return 0.35;
+  if (FITTED_LOSS === 2) {
+    const all = PERSONALITIES.map(p => FITTED[p.id] && FITTED[p.id].lossW).filter(x => x != null), mean = all.reduce((a, b) => a + b, 0) / (all.length || 1);
+    return +(0.35 * (main || f).lossW / mean).toFixed(3);
+  }
+  const n = Math.sqrt(DIMS.reduce((a, d) => a + (w[d] || 0) ** 2, 0)); return f.lossW * n / 1.6;
+}
+function meansOf() {
+  if (MEANS) return MEANS;
+  const acc = {};
+  for (const p of PERSONALITIES) {
+    const prior = priorWeights(p.ax), fit = FITTED[p.id];
+    const add = (key, w) => { const a = acc[key] = acc[key] || { n: 0, w: Object.fromEntries(DIMS.map(d => [d, 0])) }; a.n++; for (const d of DIMS) a.w[d] += w[d]; };
+    add('main', blend(prior, fit));
+    for (const m of ['sharp', 'quiet']) if (fit && fit[m]) add(m, blend(prior, fit[m]));
+  }
+  MEANS = Object.fromEntries(Object.entries(acc).map(([k, a]) => [k, Object.fromEntries(DIMS.map(d => [d, a.w[d] / a.n]))]));
+  return MEANS;
+}
+function spread(w, key) {
+  const M = SPREAD ? meansOf() : null, m = M && (M[key] || M.main); if (!m) return w;
+  const size = v => Math.sqrt(DIMS.reduce((a, d) => a + v[d] * v[d], 0)) || 1;
+  const out = Object.fromEntries(DIMS.map(d => [d, w[d] + SPREAD * (w[d] - m[d])])), f = size(w) / size(out);
+  return Object.fromEntries(DIMS.map(d => [d, out[d] * f]));
+}
 function layerFor(id) {
   const p = PERSONALITIES.find(x => x.id === id) || PERSONALITIES[0];
   const prior = priorWeights(p.ax), tol = priorTol(p.ax);
   const fit = FITTED[p.id];
-  const layer = { id: p.id, name: p.name, gm: p.gm, personality: p, w: blend(prior, fit), tol, modes: null,
+  const layer = { id: p.id, name: p.name, gm: p.gm, personality: p, w: spread(blend(prior, fit), 'main'), tol, modes: null,
     fit: fit ? { from: p.players.map(playerName).join(' and '), players: p.players.map(k => ({ key: k, name: playerName(k), online: isOnline(k), n: fit.players && fit.players[k] ? fit.players[k].n : 0 })), n: fit.n, styleHit: fit.styleHit, chance: fit.chance } : null };
   // sharp / quiet variants where the two players gave enough positions of that kind (80+)
+  layer.lossW = lossWFor(fit, layer.w);
   if (fit && (fit.sharp || fit.quiet)) {
     layer.modes = {};
-    if (fit.sharp) layer.modes.sharp = { label: 'sharp positions', w: blend(prior, fit.sharp), tol: Math.min(4.5, tol + 1) };
-    if (fit.quiet) layer.modes.quiet = { label: 'quiet positions', w: blend(prior, fit.quiet), tol: Math.max(1.2, tol - 0.5) };
+    if (fit.sharp) { const w = spread(blend(prior, fit.sharp), 'sharp'); layer.modes.sharp = { label: 'sharp positions', w, tol: Math.min(4.5, tol + 1), lossW: lossWFor(fit.sharp, w, fit) }; }
+    if (fit.quiet) { const w = spread(blend(prior, fit.quiet), 'quiet'); layer.modes.quiet = { label: 'quiet positions', w, tol: Math.max(1.2, tol - 0.5), lossW: lossWFor(fit.quiet, w, fit) }; }
   }
   return layer;
 }
@@ -5151,13 +5206,17 @@ function zIntent(x) {
   for (const d of DIMS) out[d] = SCALE && SCALE[d] ? (x[d] - SCALE[d][0]) / (SCALE[d][1] || 1) : x[d];
   return out;
 }
-function layerPick(fen, lines, layerId) {
+// a coach's weights shifted for one game (o.tilt: dimension -> amount added), e.g. the Wildcard's mood that game
+function tilted(w, tilt) { return tilt ? Object.fromEntries(DIMS.map(d => [d, (w[d] || 0) + (tilt[d] || 0)])) : w; }
+function layerPick(fen, lines, layerId, o) {
   if (!lines || !lines.length) return null;
   const layer = layerFor(layerId);
   const best = lines[0], wBest = lineWP(best);
   let w = layer.w, tol = layer.tol, modeLabel = layer.name;
   const char = C.positionCharacter(fen, lines);
-  if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; modeLabel = layer.name + ', ' + layer.modes[char].label; }
+  let lw = layer.lossW;
+  if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; lw = layer.modes[char].lossW; modeLabel = layer.name + ', ' + layer.modes[char].label; }
+  w = tilted(w, o && o.tilt);
   if (best.mate != null && best.mate > 0) return { uci: best.pv[0], layer, mode: modeLabel, objective: true, reason: 'A forced mate: no style overrides that.', why: [] };
   const F0 = features(fen);
   const cands = lines.filter(l => l.pv && l.pv[0] && wBest - lineWP(l) <= tol && !(wBest >= 50 && lineWP(l) < 50));
@@ -5166,7 +5225,7 @@ function layerPick(fen, lines, layerId) {
     const it = intents(fen, l.pv[0], F0); if (!it) continue;
     const z = zIntent(it.x);
     let score = 0; for (const d of DIMS) score += (w[d] || 0) * z[d];
-    score -= (wBest - lineWP(l)) * 0.35;
+    score -= (wBest - lineWP(l)) * lw;
     if (!top || score > top.score) top = { l, z, score, it };
   }
   if (!top) return { uci: best.pv[0], layer, mode: modeLabel, objective: true, reason: '', why: [] };
@@ -5257,11 +5316,13 @@ function humanMove(fen, lines, o) {
   const s = pick(cands, c => -c.loss / lv.T);                       // 1. how good
   if (!o.layerId) return { uci: s.u, loss: s.loss };
   const layer = layerFor(o.layerId); let w = layer.w, tol = layer.tol;  // 2. which one, by style
-  const char = C.positionCharacter(fen, lines); if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; }
+  let lw = layer.lossW;
+  const char = C.positionCharacter(fen, lines); if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; lw = layer.modes[char].lossW; }
+  w = tilted(w, o.tilt);
   const good = s.loss <= tol, F0 = (o.cache && o.cache.__F0) || features(fen); if (o.cache) o.cache.__F0 = F0;
   const pool = cands.filter(c => good ? c.loss <= tol && !(wBest >= 50 && lineWP(c.l) < 50) : c.loss >= s.loss * 0.5 && c.loss <= s.loss * 1.5 + 2);
   const zOf = u => { const k = o.cache && o.cache[u]; if (k !== undefined) return k; const it = intents(fen, u, F0), z = it ? zIntent(it.x) : null; if (o.cache) o.cache[u] = z; return z; };
-  for (const c of pool) { let sc = 0; const z = zOf(c.u); if (z) for (const d of DIMS) sc += (w[d] || 0) * z[d]; c.style = sc - 0.35 * c.loss; }
+  for (const c of pool) { let sc = 0; const z = zOf(c.u); if (z) for (const d of DIMS) sc += (w[d] || 0) * z[d]; c.style = sc - lw * c.loss; }
   const ch = pool.length ? pick(pool, c => c.style / 0.25) : s;
   return { uci: ch.u, loss: ch.loss, styled: ch !== s, good };
 }
@@ -5461,7 +5522,7 @@ function errorMechanics(fenBefore, uci, e1) {
   return out;
 }
 
-Object.assign(C, { humanLevel, humanMove, sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, strengthAt, coachPickProbs, coachPick, scoreTest, valueSentence, mistakeCauses, errorMechanics });
+Object.assign(C, { humanLevel, humanMove, setSpread, getSpread, tilted, sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, strengthAt, coachPickProbs, coachPick, scoreTest, valueSentence, mistakeCauses, errorMechanics });
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* Chess Lens coaches: one original character per personality row, the "patron" of that row.
@@ -5485,12 +5546,13 @@ const COACHES = {
   anaconda: { name: 'Manasa', title: 'the Slow Coil',
     born: 'The prophylactic squeeze of the 2015 Grinder row and the endless endgame pressure of today\'s Anaconda.',
     temper: 'Unhurried, dry, quietly amused. Finds a quarter-pawn edge more exciting than a sacrifice.',
-    voice: 'Short sentences, gentle teasing, long pauses. Answers questions with "And what does your opponent want?"',
-    method: 'Plays "boring" positions out with you until you feel the squeeze. Small improvements, one at a time, then asks you to name the opponent\'s best plan and take it away.',
-    pushes: ['Find the opponent\'s idea before your own', 'Improve your worst piece', 'Keep playing in equal endgames'],
+    voice: 'Short sentences, gentle teasing, long pauses. Answers questions with "And which of your pieces is doing nothing?"',
+    method: 'Plays "boring" positions out with you until you feel the squeeze. Small improvements, one piece at a time, and the trades that make the position easier to play.',
+    pushes: ['Trade into positions you understand', 'Improve your worst piece', 'Keep playing in equal endgames'],
+    stresses: ['simplify', 'activity'],
     afterLoss: 'Shrugs. "One game. Show me the endgame you didn\'t reach."',
     hates: 'Releasing tension for no reason; trading the wrong pieces.',
-    grading: { mode: 'mirror', note: 'Forgiving where you are weak, exacting where you are strong: in your strong areas only the move Ouro would play counts.' },
+    grading: { mode: 'mirror', note: 'Forgiving where you are weak, exacting where you are strong: in your strong areas only the move Manasa would play counts.' },
     grounding: [{"player": "Magnus Carlsen", "basis": "Grinds small edges in long endgames; treats physical condition as part of performance (sought advice at the Olympic training centre in Oslo).", "src": "https://www.espn.com/espn/story/_/id/27593253"}, {"player": "Anatoly Karpov", "basis": "Prophylaxis: restricting the opponent's plans before pursuing his own; wrote extensively on positional technique.", "src": "Karpov's own annotated game collections"}],
     inferred: ["voice", "afterLoss"] },
   artist: { name: 'Catherine', title: 'the Painter of Squares',
@@ -5499,20 +5561,22 @@ const COACHES = {
     voice: 'Talks in images: lines, colours, pieces that "sing" or "sulk". Asks how a position feels before what it is.',
     method: "Learning through play and patterns: beautiful positions, simple endgames that show what each piece can do, and describing the ideal setup before calculating.",
     pushes: ['Picture where every piece belongs', 'Trust a clear plan over a cluttered one', 'Study beautiful games, not just your mistakes'],
+    stresses: ['activity', 'simplify'],
     afterLoss: 'Feels it with you, then finds the one lovely idea you had and builds from there.',
     hates: 'Pieces stepping on each other\'s toes; moves played with no picture in mind.',
-    grading: { mode: 'spirit', note: 'Any sound move that follows a clear plan is welcome; an engine-approved move with no picture behind it is not.' },
+    grading: { mode: 'spirit', note: 'Welcomes any sound move in her style, even a slightly less exact one; turns down a sound move that goes against it, even one the engine likes.' },
     grounding: [{"player": "Judit Polgar", "basis": "Created the Judit Polgar Method: chess used as a playful tool for learning and thinking, for children from kindergarten age.", "src": "https://www.euronews.com/2021/10/12/grandmaster-judit-polgar-is-using-chess-to-revolutionise-children-s-education"}, {"player": "José Raúl Capablanca", "basis": "Chess Fundamentals (1921): clear, simple principles; learn endgames early, because they teach what each piece can do.", "src": "Capablanca, Chess Fundamentals"}],
     inferred: ["voice", "afterLoss", "hates"] },
   assassin: { name: 'Sicario', title: 'the Quiet Blade',
     born: 'The natural, fluent speed of the 2015 Natural row and the deep preparation and relentless initiative of today\'s Assassin.',
     temper: 'Composed and unhurried. Never raises its voice; patient because it is certain the slip will come.',
     voice: 'Calm, precise, slightly ominous. "Wait. Prepare. Then do not let go."',
-    method: 'Prepares you like a match: openings that lead to attacks you understand, then king-hunt drills with the clock running.',
-    pushes: ['Bring one more piece before you strike', 'Know your openings into the middlegame', 'Stay calm when they threaten you'],
+    method: 'Prepares you like a match: sound pawns and a safe king first, then the strike once the opponent slips, drilled with the clock running.',
+    pushes: ['Build on sound pawns and a safe king', 'Bring one more piece before you strike', 'Stay calm when they threaten you'],
+    stresses: ['structure', 'safety'],
     afterLoss: 'Unmoved. Asks what you would prepare differently, and makes it homework.',
     hates: 'Attacking with two pieces; panic in response to a threat that isn\'t real.',
-    grading: { mode: 'mirror', note: 'Lets you learn your weak areas with any good move; in your strengths, only the kill Sable would choose.' },
+    grading: { mode: 'mirror', note: 'Lets you learn your weak areas with any good move; in your strengths, only the kill Sicario would choose.' },
     grounding: [{"player": "Garry Kasparov", "basis": "Deep, systematic opening preparation as a weapon; founded the Kasparov Chess Foundation and its academy.", "src": "https://en.chessbase.com/post/kcf-interviews-with-caruana-and-svidler"}, {"player": "Viswanathan Anand", "basis": "Mentors young players through the WestBridge Anand Chess Academy.", "src": "https://qatar-tribune.com/article/154219/sports/uptons-management-of-mind-behind-gukeshs-big-sucess"}],
     inferred: ["voice", "afterLoss"] },
   caveman: { name: 'Anu', title: 'the Firestarter',
@@ -5521,28 +5585,31 @@ const COACHES = {
     voice: 'Big energy, short bursts. "Burn it! ... Okay, now show me why it worked."',
     method: 'Rapid-fire positions where you must decide fast, then reviews which gambles were good bets. Teaches you to set problems your opponent has to solve.',
     pushes: ['Make the opponent find only-moves', 'Count attackers, then go', 'One deep breath after a bad game'],
+    stresses: ['attack', 'activity'],
     afterLoss: 'Groans, then grins. Makes you play one calm game before the next fire.',
     hates: 'Passive moves when the king is there for the taking; slow play in a race.',
-    grading: { mode: 'spirit', note: 'Accepts any bold, forcing move that holds up; rejects passive moves even when the engine shrugs at them.' },
+    grading: { mode: 'spirit', note: 'Accepts any sound move in its attacking style; turns down a sound move that goes against it, even when the engine shrugs.' },
     grounding: [{"player": "Ian Nepomniachtchi", "basis": "Very fast, intuitive decision-making; plays quickly even in classical games.", "src": "widely reported in tournament coverage"}, {"player": "Mikhail Tal", "basis": "The Life and Games of Mikhail Tal: sacrifices for initiative, set the opponent problems, and a famous sense of humour about it.", "src": "Tal, The Life and Games of Mikhail Tal"}],
     inferred: ["afterLoss", "hates"] },
   grappler: { name: 'Egemen', title: 'the Unbroken',
     born: 'The ferocious, never-resign defence of the 2015 Escape Artist row and the competitive grind and showmanship of today\'s Grappler.',
     temper: 'Combative, stubborn, a trash-talker with a big heart. Loves a long fight more than a quick win.',
     voice: 'Needling and funny. "You resigned THAT? I\'d have played on for forty moves."',
-    method: 'Hands you bad positions and makes you hold them; wrestling drills where you suppress every idea the opponent has.',
-    pushes: ['Never resign a position you can still make hard', 'Take away their best piece', 'Grind the small edge to the end'],
+    method: 'Hands you bad positions and makes you hold them; wrestling drills where you take away the opponent\'s best idea and take the risk that keeps the fight alive.',
+    pushes: ['Never resign a position you can still make hard', 'Take away their best piece', 'Keep the tension and make them decide'],
+    stresses: ['risk', 'prophylaxis', 'tension'],
     afterLoss: "Furious for a minute, then: \"Again. Same opening. You fight until it's fixed.\"",
     hates: 'Giving up; letting the opponent have an easy plan.',
-    grading: { mode: 'pressure', note: 'Strict when you are defending (find the move that holds), relaxed when you are pressing.' },
+    grading: { mode: 'pressure', note: 'Strict when you are worse: only the move that holds counts. Relaxed when you are better: any good move counts.' },
     grounding: [{"player": "Hikaru Nakamura", "basis": "Improved largely by playing huge numbers of games, especially fast ones, rather than classic-game study.", "src": "https://lichess.org/@/Sagar307/blog/chess-improvement-recipe/3FH4tkLu"}, {"player": "Viktor Korchnoi", "basis": "Chess Is My Life: a ferocious fighter and defender who kept competing into old age.", "src": "Korchnoi, Chess Is My Life"}],
     inferred: ["voice", "method"] },
   inventor: { name: 'Nikola', title: 'the Tinkerer',
     born: 'The pragmatic, opponent-aware play of the 2015 Surgeon row and the clear, entertaining explaining of today\'s Inventor.',
     temper: 'Curious, upbeat, endlessly patient. Thinks every simple position hides a contraption worth building.',
     voice: 'Explains with analogies and plain language; turns ideas into little rules you can remember.',
-    method: "Teaches like a good school chess teacher: clear rules you can remember, humour, then the practical move that troubles this particular opponent.",
-    pushes: ['Look for the idea nobody plays', 'Play the move that\'s hardest for this opponent', 'Explain your plan in one sentence'],
+    method: "Teaches like a good school chess teacher: clear rules you can remember, humour, then the practical move: safe first, then aimed at their weak spot.",
+    pushes: ['Check what they threaten before you build', 'Make your position safe, then make it bigger', 'Explain your plan in one sentence'],
+    stresses: ['safety', 'prophylaxis'],
     afterLoss: 'Unbothered: "Great, a broken machine. Let\'s find the faulty part."',
     hates: 'Moves played "because that\'s theory" with no idea behind them.',
     grading: { mode: 'growth', note: 'Generous at first, then tightens as your accuracy in that area improves.' },
@@ -5554,9 +5621,10 @@ const COACHES = {
     voice: 'Jokes, puns, gentle mockery. Quizzes you with riddles that turn out to be real tactics.',
     method: 'Teaches traps that are also good moves: tricks that cost you nothing if the opponent sees them.',
     pushes: ['Set a problem with every move', 'Check the trick is sound before you rely on it', 'Enjoy the game, win or lose'],
+    stresses: ['initiative', 'safety'],
     afterLoss: 'Makes you laugh about it, then points out the trap you walked into.',
     hates: 'Hope chess; tricks that lose if the opponent simply sees them.',
-    grading: { mode: 'spirit', note: 'Any move that sets the opponent a problem and still holds up is fine; tricks that only work if they blunder are not.' },
+    grading: { mode: 'spirit', note: 'Any sound move that keeps setting problems is welcome; a sound move against his style is not, and tricks that only work if they blunder never are.' },
     grounding: [{"player": "Anish Giri", "basis": "Known for his humour; calls chess \"extremely psychological\"; describes his own style as watertight, squeezing slightly better endgames and defending tenaciously.", "src": "https://chess24.com/en/read/news/giri-magnus-and-i-are-very-close-in-terms-of-style"}, {"player": "Bobby Fischer", "basis": "Bobby Fischer Teaches Chess: programmed learning, one exact answer per problem, built on tactics and mating patterns.", "src": "Fischer, Bobby Fischer Teaches Chess"}],
     inferred: ["afterLoss"] },
   machine: { name: 'Ferrum', title: 'the Tireless',
@@ -5565,9 +5633,10 @@ const COACHES = {
     voice: 'Plain and exact. "Again. Calculate to the end. Write the line down."',
     method: "Calculation workouts on long forcing lines, plus a routine for the mind: stay calm, do the basics, play your best move. Sleep, food and exercise count as training.",
     pushes: ['Calculate forcing lines to the end', 'Keep pressure without hurrying', 'Check every move for the opponent\'s best reply'],
+    stresses: ['safety', 'initiative'],
     afterLoss: "Treats a loss and a win the same way: review the process, not the result, then back to the basics.",
     hates: 'Guessing; flashy moves that weren\'t calculated.',
-    grading: { mode: 'exact', note: 'The best move, every time. No partial credit.' },
+    grading: { mode: 'exact', note: 'Only its own best move counts, every time. No partial credit.' },
     grounding: [{"player": "Gukesh D", "basis": "Worked with mental coach Paddy Upton on staying calm, dealing with losses, reacting to wins, and sticking to the basics: play your best moves.", "src": "https://africa.espn.com/chess/story/_/id/42948838/paddy-upton-gukesh-chess-champion-helping-hand-video-calls-temperature-controls-last-minute-flight-out"}, {"player": "Alexander Alekhine", "basis": "Relentless preparation and deep combinative calculation, documented in his own annotated best games.", "src": "Alekhine, My Best Games of Chess"}],
     inferred: ["voice"] },
   madscientist: { name: 'Moreau', title: 'the Alchemist',
@@ -5576,9 +5645,10 @@ const COACHES = {
     voice: 'Enthusiastic lab-talk. "What if we put the queen THERE? Let\'s find out!"',
     method: 'Runs experiments: offbeat openings, unusual plans, then reviews which ones worked and why.',
     pushes: ['Try the idea you\'re scared of', 'Bounce back with a new plan, not the same one', 'Calculate the wild line before you trust it'],
+    stresses: ['initiative', 'risk'],
     afterLoss: "If it stopped being fun, something is wrong. Finds the fun idea in the game, then fixes the blunder.",
     hates: 'Copying moves without trying to understand them.',
-    grading: { mode: 'growth', note: 'Rewards brave experiments; only punishes outright blunders, and tightens as you improve.' },
+    grading: { mode: 'growth', note: 'Generous while an area is new to you (any move that loses less than 5 points counts), then tightens as it becomes a strength.' },
     grounding: [{"player": "Anna Cramling", "basis": "Says fun is the most important thing and that she plays very aggressively, especially online; combines her mother's openings with her father's aggression.", "src": "https://abc17news.com/?p=1150435"}, {"player": "Hikaru Nakamura (2015 \"Barbarian\")", "basis": "Aggressive, fast, experimental play in his early career.", "src": "2015 Chess Personality quiz"}],
     inferred: ["voice", "method"] },
   magician: { name: 'Azra', title: 'the Conjurer',
@@ -5587,9 +5657,10 @@ const COACHES = {
     voice: 'Vivid and fast, full of "look at this!", then suddenly serious when a line needs checking.',
     method: 'Combination drills built on real calculation, then the hard part: making the right decision when the game gets emotional.',
     pushes: ['Calculate the sacrifice before you play it', 'Know your openings deeply', 'Slow down when your heart speeds up'],
+    stresses: ['initiative', 'attack'],
     afterLoss: 'Feels it hard, then turns it into fuel: a set of positions from that exact game.',
     hates: 'Dull moves in a position begging for fire; decisions made in a rush of feeling.',
-    grading: { mode: 'mirror', note: 'Forgiving in your weak areas, but in sharp positions and your strengths it wants the combination it would play.' },
+    grading: { mode: 'mirror', strictIn: 'sharp', note: 'Forgiving in your weak areas, but in sharp positions and your strengths it wants the combination it would play.' },
     grounding: [{"player": "Alireza Firouzja", "basis": "Continually searches for surprising tactics and knockout blows.", "src": "https://www.chess.com/article/view/alireza-firouzja-brilliant-chess-moves"}, {"player": "Garry Kasparov (2015 \"Champion\")", "basis": "Deep preparation combined with dynamic, attacking chess.", "src": "Kasparov, My Great Predecessors / How Life Imitates Chess"}],
     inferred: ["afterLoss", "voice"] },
   mastermind: { name: 'Theorem', title: 'the Deep Mind',
@@ -5597,10 +5668,11 @@ const COACHES = {
     temper: 'Methodical, intense, a perfectionist who remembers every loss.',
     voice: 'Precise and questioning. "Why? Prove it." Builds arguments like proofs.',
     method: "Principles first, then deep analysis homework on your own games until you can name your recurring problems. When the clock is short, trust your intuition.",
-    pushes: ['Know the principle behind the move', 'Dig one move deeper than you want to', 'Turn grudges into preparation'],
+    pushes: ['Know the principle behind the move', 'Ask what they want before you choose your move', 'Turn grudges into preparation'],
+    stresses: ['prophylaxis'],
     afterLoss: 'Takes it personally on your behalf, then channels it into analysis.',
     hates: 'Lazy moves; ignoring a principle without a concrete reason.',
-    grading: { mode: 'exact', note: 'Only the best move, and you must be able to say why.' },
+    grading: { mode: 'exact', note: 'Only its own best move counts. In reviews it asks for your reasoning before it shows its move.' },
     grounding: [{"player": "Fabiano Caruana", "basis": "Deep calculation and deep opening preparation; studied classic games; his advice to improvers includes \"trust your intuition\" and finding your own recurring problems.", "src": "https://www.chess.com/article/view/exclusive-classroom-lesson-caruana"}, {"player": "Wilhelm Steinitz", "basis": "The Modern Chess Instructor: positional principles (accumulating small advantages) argued as theory.", "src": "Steinitz, The Modern Chess Instructor"}],
     inferred: ["afterLoss"] },
   professor: { name: 'Feynman', title: 'the Sage',
@@ -5608,9 +5680,10 @@ const COACHES = {
     temper: 'Wise, gentle, unflappable. Loves the history and culture of the game.',
     voice: 'Kind and storytelling: "This structure has a long history..."',
     method: 'Teaches through patterns and classic games, then asks you to explain the plan in your own words.',
-    pushes: ['Recognise the structure, recall the plan', 'Learn from classic games', 'Stay calm and keep learning from losses'],
+    pushes: ['Recognise the structure, recall the plan', 'Leave nothing loose: keep every piece protected', 'Learn from classic games'],
+    stresses: ['safety', 'structure'],
     afterLoss: 'Serene: "Every loss teaches. Tell me what this one taught you."',
-    hates: 'Moves that ignore what the pawn structure is asking for.',
+    hates: 'Moves that ignore what the pawn structure is asking for; tension kept for no reason.',
     grading: { mode: 'growth', note: 'Patient and generous, tightening slowly as the pattern becomes yours.' },
     grounding: [{"player": "Viswanathan Anand", "basis": "Mentors the next generation through his academy; wrote Mind Master on decision-making.", "src": "Anand, Mind Master"}, {"player": "Vladimir Kramnik", "basis": "Deep positional understanding; later ran training sessions for young players.", "src": "widely reported"}],
     inferred: ["voice", "afterLoss"] },
@@ -5620,9 +5693,10 @@ const COACHES = {
     voice: 'Expressive and inspiring; quotes old games like poetry.',
     method: 'Classic open games and rapid development, then creative-idea hunts where the surprising move is the point.',
     pushes: ['Develop fast and open lines', 'Look for the idea they won\'t expect', 'Play for beauty but check it works'],
+    stresses: ['activity', 'attack'],
     afterLoss: 'Dramatic despair for a minute, then a beautiful game to remind you why you play.',
     hates: 'Slow, joyless moves; leaving pieces at home.',
-    grading: { mode: 'spirit', note: 'Any move that develops, opens lines or seizes the initiative is welcome if it holds; slow moves are not.' },
+    grading: { mode: 'spirit', note: 'Any sound move that develops, opens lines or takes the initiative is welcome; a sound but slow move is not.' },
     grounding: [{"player": "Paul Morphy", "basis": "Rapid development and opening lines before attacking; no writings, his games are the lesson.", "src": "Morphy's games"}, {"player": "Vasyl Ivanchuk", "basis": "Eccentric, wholly absorbed in chess, plays an enormous range of openings and ideas.", "src": "widely reported"}],
     inferred: ["voice", "method", "afterLoss"] },
   swindler: { name: 'Wren', title: 'the Lucky Thief',
@@ -5630,10 +5704,11 @@ const COACHES = {
     temper: 'Cheerful, cunning, never beaten until the clock says so.',
     voice: 'Playful and conspiratorial. "They think it\'s over. It\'s not over."',
     method: 'Practical chess: setting problems when worse, using the clock, and turning lost positions into fights.',
-    pushes: ['Keep the position complicated when you\'re worse', 'Make every move a question', 'Use the clock as a weapon'],
+    pushes: ['When you\'re worse, keep asking questions', 'Make every move a question', 'Use the clock as a weapon'],
+    stresses: ['initiative', 'activity'],
     afterLoss: 'Laughs it off, then shows you the swindle you missed.',
     hates: 'Resigning early; simplifying into a lost endgame.',
-    grading: { mode: 'pressure', note: 'Strict when you are worse (keep setting problems), relaxed when you are winning.' },
+    grading: { mode: 'pressure', note: 'Strict when you are worse: only a move that holds and keeps you fighting counts. Relaxed when you are better.' },
     grounding: [{"player": "The Botez Sisters", "basis": "Aggressive, adaptive style; beginner-friendly streams full of humour; turned their own queen blunders into the self-mocking \"Botez Gambit\".", "src": "https://www.chess.com/terms/botez-gambit-chess"}, {"player": "Magnus Carlsen (2015 \"Prodigy\")", "basis": "Universal, practical play: keep the game going and make the opponent solve problems.", "src": "2015 Chess Personality quiz"}],
     inferred: ["method"] },
   technician: { name: 'Meridian', title: 'the Measurer',
@@ -5642,9 +5717,10 @@ const COACHES = {
     voice: 'Structured and clear: steps, checklists, measured praise.',
     method: "The Botvinnik routine: annotate your own games before the engine, write down your conclusions, and train on a schedule.",
     pushes: ['Annotate your games before the engine', 'Convert advantages with technique', 'Train on a schedule'],
+    stresses: ['simplify', 'prophylaxis'],
     afterLoss: 'Calm reset: "Annotate it tonight, review it tomorrow."',
     hates: 'Letting a winning position drift; skipping the analysis.',
-    grading: { mode: 'mirror', note: 'Forgiving where you are learning; in your strong areas, and in every winning endgame, only precise technique counts.' },
+    grading: { mode: 'mirror', strictIn: 'winningEndgame', note: 'Forgiving where you are learning; in your strong areas, and in every winning endgame, only precise technique counts.' },
     grounding: [{"player": "Ding Liren", "basis": "Calm, precise, technical play.", "src": "widely reported"}, {"player": "Mikhail Botvinnik", "basis": "The Botvinnik school: annotate your own games critically and publish the analysis; train on a schedule, physically and mentally.", "src": "Botvinnik, Achieving the Aim"}],
     inferred: ["voice", "afterLoss"] },
   wildcard: { name: 'Kestrel', title: 'the Shapeshifter',
@@ -5653,9 +5729,15 @@ const COACHES = {
     voice: 'Casual and surprising; changes topic, then lands the point.',
     method: 'Unusual ideas: blockades, prophylaxis, overprotection, offbeat openings. Matches the lesson to how you feel that day.',
     pushes: ['Question the "rules"', 'Trust your sense of the right move, then check it', 'Notice how your mood changes your moves'],
+    stresses: ['prophylaxis', 'simplify'],
     afterLoss: 'Asks how you felt during the game before it asks about the moves.',
     hates: 'Copying a plan you don\'t believe in.',
-    grading: { mode: 'growth', note: 'Asks how you are feeling first: gentle on a bad day, demanding on a good one.' },
+    grading: { mode: 'growth', mood: true, note: 'Asks how your day is going first: gentle on a rough day, demanding on a good one.' },
+    // its mood when you play it: one is drawn at the start of each game and shifts its style weights for that game (core3.js tilted)
+    moods: [
+      { id: 'greedy', say: 'I feel greedy today. Anything you leave lying around is mine.', tilt: { safety: 0.4, simplify: 0.3, risk: -0.3 } },
+      { id: 'sacrificial', say: 'I feel generous today. Material is for people with no imagination.', tilt: { attack: 0.4, initiative: 0.4, risk: 0.4, safety: -0.3 } }
+    ],
     grounding: [{"player": "Eric Hansen", "basis": "Chessbrah streams: fast chess, banter and entertainment.", "src": "https://www.chess.com/member/hansen"}, {"player": "Aron Nimzowitsch", "basis": "My System: prophylaxis, overprotection and blockade, and questioning accepted rules.", "src": "Nimzowitsch, My System"}],
     inferred: ["voice", "afterLoss", "grading"] }
 };
@@ -5665,7 +5747,7 @@ const COACHES = {
 // first; 'show': it shows, then asks), the question it asks before the answer, and what it has you do after,
 // each taken from its method above.
 const LESSONS = {
-  anaconda: { reveal: 'try', ask: 'Before we look at your move: what did they want here?', close: 'After the better move, what do they want next? Name it, and the quiet move that takes it away.' },
+  anaconda: { reveal: 'try', ask: 'Before we look at your move: which of your pieces was doing the least here?', close: 'After the better move, which piece is still your worst, and which trade would make the position easier to play?' },
   artist: { reveal: 'show', ask: 'How did this position feel when you played it?', close: 'Picture the position after the better move: where does each of your pieces belong, and which one is sulking?' },
   assassin: { reveal: 'show', ask: 'Stop the clock here. What were you preparing?', close: 'Play it through again in your head, slowly: their reply first, then your blow. Calm first, then strike.' },
   caveman: { reveal: 'try', ask: 'Quick, gut answer: what did you go for here?', tryPrompt: 'Ten seconds, gut call: find a better move than {mine}.', close: 'Good gamble or bad gamble? Say which in one line, and what you would bet on next time.' },
@@ -6219,7 +6301,7 @@ function judgeIntent(key, cmp, tone) {
    that style's top quarter (STYLE_Q: 25th/75th/90th percentile of fit over 2,273 moves: the candidates of 62
    test positions and every move of 25 games around 900). The facts never change with style; what changes is
    which moments are worth a lesson, the cure for a mistake, and what counts as playing well. */
-const STYLE_Q = { anaconda: [-0.83, 1.40, 3.34], artist: [-0.64, 1.27, 3.07], assassin: [-0.71, 1.27, 3.77], caveman: [-0.87, 1.70, 3.41], grappler: [-0.45, 1.02, 4.25], inventor: [-0.65, 1.44, 3.78], jester: [-0.66, 1.02, 2.44], machine: [-0.72, 1.61, 4.29], madscientist: [-0.58, 0.69, 2.20], magician: [-0.59, 1.33, 3.93], mastermind: [-0.60, 1.23, 4.01], professor: [-0.72, 1.35, 3.14], romantic: [-0.77, 1.28, 2.88], swindler: [-0.64, 1.52, 4.35], technician: [-0.73, 1.50, 3.82], wildcard: [-0.58, 1.19, 3.60] };
+const STYLE_Q = { anaconda: [-0.52, 0.5, 1.05], artist: [-0.54, 0.64, 1.49], assassin: [-0.46, 0.56, 1.61], caveman: [-0.61, 0.7, 1.41], grappler: [-0.27, 0.42, 2.01], inventor: [-0.34, 0.6, 1.62], jester: [-0.43, 0.28, 0.84], machine: [-0.37, 0.67, 2.05], madscientist: [-0.41, 0.28, 0.82], magician: [-0.21, 0.4, 1.31], mastermind: [-0.46, 0.73, 1.75], professor: [-0.58, 0.53, 1.61], romantic: [-0.5, 0.49, 1.11], swindler: [-0.31, 0.67, 1.98], technician: [-0.52, 0.8, 2.09], wildcard: [-0.39, 0.57, 1.43] };
 const VALUE = { attack: 'going for their king', initiative: 'keeping the initiative', risk: 'taking a calculated risk', prophylaxis: 'stopping their idea first', structure: 'improving your pawn structure', space: 'gaining space', activity: 'making a piece more active', simplify: 'trading into a position you control', safety: 'keeping everything protected', tension: 'keeping the tension' };
 // what a style values most: its largest weight (the cures are written for these)
 function styleValues(layerId) { const L = C.layerFor && C.layerFor(layerId); return L ? Object.entries(L.w).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([d]) => d) : []; }
@@ -6229,7 +6311,7 @@ function styleFit(fen, uci, layerId, F0) {
   // top: which of the style's three main values the move expresses most (none if it expresses none of them)
   const z = C.zIntent(it.x), main = styleValues(layerId).slice(0, 3); let fit = 0, top = null, topV = 0;
   for (const d of C.DIMS) { const v = (L.w[d] || 0) * z[d]; fit += v; if (main.includes(d) && v > topV) { topV = v; top = d; } }
-  const q = STYLE_Q[layerId] || [-0.7, 1.3, 3.5];
+  const q = STYLE_Q[layerId] || [-0.3, 0.45, 1.2];
   return { fit, top, level: fit >= q[2] ? 'strong' : fit >= q[1] ? 'in' : fit <= q[0] ? 'against' : 'neutral', q };
 }
 // The cure for a mistake, in the style's own terms: how a player who values X stops this kind of mistake while
@@ -7188,10 +7270,9 @@ function axisHTML(vals, target, onDark) {
 function axObj(ax) { return { attacking: ax[0], emotional: ax[1], intuitive: ax[2], studious: ax[3] }; }
 // How strictly a lesson position is judged depends on your coach's grading mode (src/coaches.js):
 // mirror = forgiving where you are weak, strict (the coach's own move) where you are strong; growth = forgiving
-// unless this is already one of your strengths; exact = only the best move. Other modes use the default tolerance for now.
+// unless this is already one of your strengths. policyFor turns this and the rest of the mode into one rule.
 function groundFor(it) {
   const L = currentLayer(), coach = L && C.COACHES && C.COACHES[L.id], mode = coach && coach.grading ? coach.grading.mode : 'mirror';
-  if (mode === 'exact') return { mode: 'exact', skill: null };
   if (mode !== 'mirror' && mode !== 'growth') return null;
   const R = ensureReport(); if (!R || !R.SW) return null;
   const keys = new Set((it.themes || []).map(t => 'theme_' + t));
@@ -7206,6 +7287,30 @@ function groundFor(it) {
   const skill = hits.slice().sort((a, b) => Math.abs(b.score) - Math.abs(a.score))[0];
   if (mode === 'growth') return m < 0.25 ? { mode: 'weak', skill } : null;
   return m <= -0.25 ? { mode: 'weak', skill } : m >= 0.25 ? { mode: 'strong', skill } : null;
+}
+// How a lesson position is judged: your coach's grading mode (src/coaches.js) as one rule, once the engine lines are in.
+// accept 'coach': only the coach's own move (its layerPick, the move it calls best) counts. Otherwise any move that loses
+// less than tol counts; with spirit, a sound move against the coach's style is turned down and one in its style gets
+// more room. exact = always the coach's move; mirror/growth use your strong and weak ground (groundFor); pressure is
+// strict when you are worse and relaxed when you are better; strictIn makes a coach strict in sharp positions or in
+// winning endgames; mood (the Wildcard) asks what kind of day it is.
+let LESSON_MOOD = null;
+function currentCoach() { const L = currentLayer(); return L && C.COACHES ? C.COACHES[L.id] : null; }
+function policyFor(it, ls, ground, tol) {
+  const coach = currentCoach(), g = (coach && coach.grading) || { mode: 'mirror' };
+  const P = { accept: 'good', tol, spirit: false, why: '' };
+  const bl = ls && ls[0], wp = bl ? C.lineWP(bl) : 50;
+  const endgame = () => (it.phase || C.phaseOf(C.load(it.fen), +it.fen.split(' ')[5])) === 'endgame';
+  if (g.mode === 'exact') return Object.assign(P, { accept: 'coach', why: 'only accepts their own best move' });
+  if (g.mood && LESSON_MOOD) return LESSON_MOOD === 'good' ? Object.assign(P, { accept: 'coach', why: 'is demanding on a good day: only their own move counts' }) : Object.assign(P, { tol: Math.max(tol, 5), why: 'is gentle on a rough day: any good move counts' });
+  if (g.strictIn === 'sharp' && bl && C.positionCharacter(it.fen, ls) === 'sharp') return Object.assign(P, { accept: 'coach', why: 'wants their own combination in a sharp position like this' });
+  if (g.strictIn === 'winningEndgame' && bl && wp >= 70 && endgame()) return Object.assign(P, { accept: 'coach', why: 'wants precise technique in a winning endgame: only their own move counts' });
+  if (g.mode === 'pressure' && bl && wp <= 40) return Object.assign(P, { tol: 1.5, why: 'is strict when you are worse: only a move that holds counts' });
+  if (g.mode === 'pressure' && bl && wp >= 60) return Object.assign(P, { tol: Math.max(tol, 6), why: 'is relaxed when you are better: any good move counts' });
+  if (g.mode === 'spirit') return Object.assign(P, { spirit: true, why: 'welcomes any sound move in their style, and turns down a sound move against it' });
+  if (ground && ground.mode === 'strong') return Object.assign(P, { accept: 'coach', why: 'is exacting on your strong ground (' + ground.skill.label + '): only their own move counts' });
+  if (ground && ground.mode === 'weak') return Object.assign(P, { tol: Math.max(tol, 5), why: 'is forgiving on ground you are still building (' + ground.skill.label + '): any good move counts' });
+  return P;
 }
 function coachHTML(id) {
   const c = C.COACHES && C.COACHES[id]; if (!c) return '';
@@ -7437,20 +7542,36 @@ async function openLesson(lesson, idx) {
     '<div>' + conceptHTML + '<h2>Read the position</h2>' + (D ? sidesHTML(D) + '<h3 style="margin-top:14px">How to read it, step by step</h3>' + stepsHTML(D) : '') + '<div id="lpMagic"></div></div></div>');
   const board = Board($('#lpBoard'), { interactive: true });
   board.set(it.fen, { orient: turn });
-  const st = { lines: null, solved: false, hints: 0, attempts: 0, ground: groundFor(it) };
-  OVSTATE = st;
-  if (st.ground && activeLayer()) $('#lpPrompt').insertAdjacentHTML('afterend', '<p class="note">' + (st.ground.mode === 'exact' ? esc(coachName()) + ' only accepts the best move.' : st.ground.mode === 'strong' ? 'Strong ground for you (' + esc(st.ground.skill.label) + '): only ' + esc(coachName()) + '\'s own move counts.' : 'Ground you are still building (' + esc(st.ground.skill.label) + '): any good move counts.') + '</p>');
-  const linesP = Engine.analyse(it.fen, { depth: 15, multipv: 3 }).then(r => { st.lines = r.lines; return r.lines; }).catch(() => null);
-  const bestLine = () => (st.lines && st.lines[0]) || { pv: it.pv || [it.best], cp: it.cp, mate: it.mate };
+  const st = { fen: it.fen, lines: null, solved: false, hints: 0, attempts: 0, ground: groundFor(it), board: null };
+  OVSTATE = st; st.board = board;
+  $('#lpPrompt').insertAdjacentHTML('afterend', '<div id="lpRule"></div>');
+  const showRule = () => { const el = $('#lpRule'); if (!el || !activeLayer()) return; const P = st.policy; el.innerHTML = P && P.why ? '<p class="note">' + esc(coachName()) + ' ' + esc(P.why) + '.</p>' : ''; };
+  const cc0 = currentCoach();
+  if (cc0 && cc0.grading && cc0.grading.mood && !LESSON_MOOD) {
+    $('#lpRule').insertAdjacentHTML('beforebegin', '<div class="row" id="lpMood" style="align-items:center"><span class="note">' + esc(cc0.name) + ': How is today going?</span><button type="button" id="lpMoodGood">Good day</button><button type="button" id="lpMoodRough">Rough day</button></div>');
+    const pickMood = m => { LESSON_MOOD = m; const e = $('#lpMood'); if (e) e.remove(); if (st.lines) { st.policy = policyFor(it, st.lines, st.ground, tol); showRule(); } };
+    $('#lpMoodGood').onclick = () => pickMood('good'); $('#lpMoodRough').onclick = () => pickMood('rough');
+  }
   const tol = lesson.tol || (it.kind === 'squeeze' ? 4 : 3);
+  const linesP = Engine.analyse(it.fen, { depth: 15, multipv: 3 }).then(async r => {
+    st.lines = r.lines;
+    if (activeLayer()) { await loadLayers(); st.pick = r.lines.length >= 2 ? C.layerPick(it.fen, r.lines, activeLayer()) : null; }
+    st.policy = policyFor(it, r.lines, st.ground, tol); showRule();
+    return r.lines;
+  }).catch(() => null);
+  const bestLine = () => (st.lines && st.lines[0]) || { pv: it.pv || [it.best], cp: it.cp, mate: it.mate };
+  // the line shown as the answer: the coach's own move when you have a coach (it is the best move as far as it is concerned)
+  const answerLine = () => { const p = st.pick, l = p && st.lines && st.lines.find(x => x.pv && x.pv[0] === p.uci); return l || bestLine(); };
   const showCorrect = (uci, how, mp) => {
     st.solved = true;
-    const bl = bestLine();
+    // the line shown and explained: your move when it is the best or the coach's own, otherwise the coach's answer
+    const bl = (how === 'patron' || how === 'best') && (st.lines || []).find(x => x.pv && x.pv[0] === uci) || (how === 'best' ? bestLine() : answerLine());
     const ex = C.explainBest(it.fen, bl, prevMove);
-    const mySan = C.sanOf(it.fen, uci);
-    let h = '<div class="verdict ok"><h3>' + (how === 'shown' ? 'The answer: ' + esc(C.sanOf(it.fen, bl.pv[0])) : how === 'best' ? esc(mySan) + ' is correct' : how === 'patron' ? esc(mySan) + ' is ' + esc(coachName()) + '\'s move' : esc(mySan) + ' works too') + '</h3>' +
-      (how === 'patron' && mp ? '<p>' + esc(mp.reason || '') + (mp.objective ? ' It is the engine\'s top move too.' : ' The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>, about as good.') + '</p>' : '') +
-      (how === 'good' ? '<p>' + (st.ground && st.ground.mode === 'weak' ? 'This is ground you are still building (' + esc(st.ground.skill.label) + '), so any good move counts. ' : 'Your move is within ' + tol + '% of the engine\'s choice. ') + 'The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>.</p>' : '') +
+    const mySan = C.sanOf(it.fen, uci), cn = coachName(), P = st.policy || {};
+    const own = activeLayer() && st.pick ? cn + '\'s own move here: <b>' + esc(C.sanOf(it.fen, st.pick.uci)) + '</b>.' : 'The top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>.';
+    let h = '<div class="verdict ok"><h3>' + (how === 'shown' ? 'The answer: ' + esc(C.sanOf(it.fen, bl.pv[0])) : how === 'best' ? esc(mySan) + ' is correct' : how === 'patron' ? esc(mySan) + ' is ' + esc(cn) + '\'s move' : how === 'spirit' ? esc(mySan) + ' is in ' + esc(cn) + '\'s spirit' : esc(mySan) + ' works too') + '</h3>' +
+      (how === 'patron' && mp && mp.reason ? '<p>' + esc(mp.reason) + '</p>' : '') +
+      (how === 'good' || how === 'spirit' ? '<p>' + (P.why && activeLayer() ? esc(cn) + ' ' + esc(P.why) + '. ' : 'Your move is within ' + (P.tol || tol) + '% of the best move. ') + own + '</p>' : '') +
       '<p><b>Why it works:</b> ' + esc(ex.text) + '</p><div class="line">' + esc(ex.line) + '</div>' + (ex.tags.length ? ex.tags.map(t => '<span class="tag">' + esc(t.tag) + '</span>').join('') : '') +
       (it.src === 'master' && it.playedSan ? '<p class="note">In the game, ' + esc(it.gm) + ' played <b>' + esc(it.playedSan) + '</b>' + (it.played === bl.pv[0] ? ', the engine\'s choice too.' : '.') + '</p>' : '') +
       (it.src === 'mine' && it.playedSan ? '<p class="note">In your game you played <b>' + esc(it.playedSan) + '</b>.</p>' : '') +
@@ -7467,7 +7588,7 @@ async function openLesson(lesson, idx) {
     if (!activeLayer()) return;
     const mp = C.layerPick(it.fen, ls, activeLayer()); if (!mp) return;
     const san = C.sanOf(it.fen, mp.uci);
-    $('#lpMagic').innerHTML = '<div class="card" style="margin-top:14px"><h3>' + esc(mp.layer.name) + '\'s choice: ' + esc(san) + '</h3><p class="note"><span class="tag">' + esc(mp.mode) + '</span>' + (mp.objective ? 'Same as the engine\'s top move. ' : 'Within ' + mp.lossVsBest.toFixed(1) + '% of the top move. ') + esc(mp.reason) + '</p></div>';
+    $('#lpMagic').innerHTML = '<div class="card" style="margin-top:14px"><h3>' + esc(coachName()) + '\'s choice: ' + esc(san) + '</h3><p class="note"><span class="tag">' + esc(mp.mode) + '</span>' + esc(mp.reason) + '</p></div>';
   };
   board.onMove = async (uci) => {
     if (st.solved) return;
@@ -7477,34 +7598,37 @@ async function openLesson(lesson, idx) {
     $('#lpVerdict').innerHTML = '<p class="note">Checking ' + esc(m.san) + '…</p>';
     const ls = st.lines || await linesP;
     const bl = bestLine();
+    const P = st.policy || (st.policy = policyFor(it, ls, st.ground, tol));
+    const mp = st.pick, cn = coachName(), isCoach = !!(mp && uci === mp.uci);
     const inLines = (ls || []).find(l => l.pv[0] === uci);
-    const good = uci === bl.pv[0] || (inLines && C.lineWP(bl) - C.lineWP(inLines) < tol);
-    // strong ground: only the coach's own move counts (the layer's pick among near-equal moves, not the engine's)
-    if (st.ground && st.ground.mode === 'strong' && ls && ls.length >= 2 && activeLayer()) {
-      await loadLayers();
-      const mp = C.layerPick(it.fen, ls, activeLayer());
-      if (mp && uci === mp.uci) return showCorrect(uci, 'patron', mp);
-      if (mp && good) {
-        const cn = coachName();
-        $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(m.san) + ' is a good move, but not ' + esc(cn) + '\'s</h3><p>This is your strong ground (' + esc(st.ground.skill.label) + '), so ' + esc(cn) + ' only accepts the move they would play here. Which move fits their way of playing?</p><div class="row"><button type="button" id="lpRetry">Try again</button></div></div>';
-        $('#lpRetry').onclick = () => { board.set(it.fen, { orient: turn }); $('#lpVerdict').innerHTML = ''; };
-        return;
-      }
-    }
-    if (uci === bl.pv[0]) return showCorrect(uci, 'best');
-    if (st.ground && st.ground.mode === 'exact' && !c.isCheckmate()) {
-      $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(m.san) + ' is not the best move</h3><p>' + esc(coachName()) + ' only accepts the best move. Look again.</p><button type="button" class="alt" id="lpRetry">Try again</button></div>';
+    let after = null, ex = null, loss = inLines ? C.lineWP(bl) - C.lineWP(inLines) : null;
+    const study = async () => {
+      if (ex) return;
+      try { const r = await Engine.analyse(c.fen(), { depth: 13, multipv: 1 }); after = r.lines[0] || { cp: 0, pv: [] }; } catch (e) { after = { cp: 0, pv: [] }; }
+      ex = C.explainAttempt(it.fen, uci, after, bl, prevMove);
+    };
+    if (c.isCheckmate()) loss = 0;
+    if (loss == null) { await study(); loss = ex.loss; }
+    const retry = (title, why) => {
+      $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + title + '</h3><p>' + why + '</p><div class="row"><button type="button" id="lpRetry" class="alt">Try again</button></div></div>';
       $('#lpRetry').onclick = () => { board.set(it.fen, { orient: turn }); $('#lpVerdict').innerHTML = ''; };
-      return;
+    };
+    if (c.isCheckmate()) return showCorrect(uci, isCoach ? 'patron' : 'best', mp);
+    if (P.accept === 'coach') {
+      if (isCoach || (!mp && uci === bl.pv[0])) return showCorrect(uci, mp ? 'patron' : 'best', mp);
+      if (loss < tol) return retry(esc(m.san) + ' is a good move, but not ' + esc(cn) + '\'s', esc(cn) + ' ' + esc(P.why) + '. Which move fits their way of playing?');
+    } else {
+      if (P.spirit && !isCoach && loss < Math.max(tol, 5) && activeLayer()) {
+        const f = C.styleFit(it.fen, uci, activeLayer());
+        const vals = C.styleValues(activeLayer()).slice(0, 2).map(d => C.VALUE[d]).filter(Boolean).join(' and ');
+        if (f && f.level === 'against') return retry(esc(m.san) + ' holds, but it is not ' + esc(cn) + '\'s kind of move', esc(cn) + ' plays for ' + esc(vals) + '. Find a sound move that does that.');
+        if (f && (f.level === 'in' || f.level === 'strong')) return showCorrect(uci, 'spirit');
+      }
+      if (isCoach) return showCorrect(uci, 'patron', mp);
+      if (uci === bl.pv[0]) return showCorrect(uci, 'best');
+      if (loss < P.tol) return showCorrect(uci, 'good');
     }
-    // weak ground: any good move is accepted (anything the engine rates Good or better)
-    const tolHere = st.ground && st.ground.mode === 'weak' ? Math.max(tol, 5) : tol;
-    if (inLines && C.lineWP(bl) - C.lineWP(inLines) < tolHere) return showCorrect(uci, 'good');
-    if (c.isCheckmate()) return showCorrect(uci, 'good');
-    let after;
-    try { const r = await Engine.analyse(c.fen(), { depth: 13, multipv: 1 }); after = r.lines[0] || { cp: 0, pv: [] }; } catch (e) { after = { cp: 0, pv: [] }; }
-    const ex = C.explainAttempt(it.fen, uci, after, bl, prevMove);
-    if (ex.loss < (st.ground && st.ground.mode === 'weak' ? Math.max(tol, 5) : tol)) return showCorrect(uci, 'good');
+    await study();
     const refu = after.pv && after.pv[0];
     $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(ex.san) + ' is ' + (ex.verdict === 'blunder' ? 'a blunder' : ex.verdict === 'mistake' ? 'a mistake' : 'not the best') + '</h3><p>Winning chances drop from ' + Math.round(ex.wpBest) + '% to ' + Math.round(ex.wpTry) + '%.</p><p><b>Why it\'s wrong:</b> ' + esc(ex.text) + '</p>' + (ex.refutation ? '<div class="line">' + esc(ex.refutation) + '</div>' : '') + (ex.tags && ex.tags.length ? ex.tags.map(t => '<span class="tag">' + esc(t.tag) + '</span>').join('') : '') + '<div class="row" style="margin-top:8px"><button type="button" id="lpRetry" class="alt">Try again</button></div></div>';
     if (refu) board.setArrows([{ u: refu, c: '#c8372d' }]);
@@ -7512,17 +7636,17 @@ async function openLesson(lesson, idx) {
   };
   $('#lpHint').onclick = async () => {
     st.hints++;
-    const bl = bestLine();
+    await linesP; const bl = answerLine();
     if (st.hints === 1) {
       const tags = (it.themes && it.themes.length ? it.themes : C.detectMotifs(it.fen, bl.pv[0], bl.pv.slice(1), { mate: bl.mate }).map(t => t.tag)).filter(t => t !== 'Endgame technique' && t !== 'Squeeze');
       $('#lpVerdict').innerHTML = '<p class="note"><b>Hint:</b> ' + (it.kind === 'squeeze' ? 'look at your opponent\'s best plan and take it away.' : tags.length ? 'the theme is ' + esc(tags.slice(0, 2).join(' + ')) + '.' : 'start with the most forcing moves.') + ' Tap Hint again for the piece.</p>';
     } else {
-      await linesP; const b2 = bestLine();
+      const b2 = answerLine();
       board.hint = b2.pv[0].slice(0, 2); board.set(board.fen, { orient: turn, hint: b2.pv[0].slice(0, 2) });
       $('#lpVerdict').innerHTML = '<p class="note"><b>Hint:</b> move the piece on ' + esc(b2.pv[0].slice(0, 2)) + '.</p>';
     }
   };
-  $('#lpShow').onclick = async () => { await linesP; showCorrect(bestLine().pv[0], 'shown'); };
+  $('#lpShow').onclick = async () => { await linesP; showCorrect(answerLine().pv[0], 'shown'); };
   $('#lpNext').onclick = () => {
     if (idx + 1 < lesson.items.length) return openLesson(lesson, idx + 1);
     // end of the lesson: a good coach always asks if there are questions
@@ -8849,12 +8973,14 @@ function playLevel() {
 // The coach's move at the chosen strength, in its own style: core3.js humanMove (how far it looks and how much it
 // lets slip come from the strength; which move of that quality, from its layer, as on the Style tab).
 // the move your coach would recommend here: its own style's pick among the near-best moves (see review.js styleBest)
+// the coach's mood this game, for a coach that has moods (the Wildcard): drawn when the game starts
+function moodTilt() { const G = PLAY.game; return G && G.mood ? G.mood.tilt : null; }
 function coachBestLine(fen, lines) {
-  const L = currentLayer(), p = L && lines && lines.length ? C.layerPick(fen, lines, L.id) : null;
+  const L = currentLayer(), p = L && lines && lines.length ? C.layerPick(fen, lines, L.id, { tilt: moodTilt() }) : null;
   return (p && lines.find(l => l.pv && l.pv[0] === p.uci)) || lines[0];
 }
 function coachMove(fen, lines, elo) {
-  const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null });
+  const L = currentLayer(), m = C.humanMove(fen, lines, { elo, layerId: L ? L.id : null, tilt: moodTilt() });
   return m ? m.uci : lines[0].pv[0];
 }
 // Positions from the games of the two players behind your style (the Train tab's "Think like" decisions: several
@@ -8885,7 +9011,7 @@ function coachLine(kind, extra) {
   const mode = c.grading ? c.grading.mode : 'mirror';
   const lines = {
     start: c.name + ': ' + (extra || 'Let\'s play.') + ' ' + c.pushes[Math.floor(Math.random() * c.pushes.length)] + '.',
-    blunder: mode === 'exact' ? c.name + ': No. That loses ' + extra + '. Take it back and find better.' : mode === 'growth' ? c.name + ': Careful, that drops ' + extra + '. Want to try another move?' : c.name + ': Hold on. That move gives away ' + extra + '. Take it back?',
+    blunder: mode === 'exact' ? c.name + ': No. That loses ' + extra + '. Take it back and find better.' : mode === 'growth' ? c.name + ': Careful, that drops ' + extra + '. Want to try another move?' : mode === 'spirit' ? c.name + ': Keep the idea, but not like that: it gives away ' + extra + '. Find a sound way to play it?' : mode === 'pressure' ? c.name + ': That gives away ' + extra + '. When it gets hard, find the move that holds. Take it back?' : c.name + ': Hold on. That move gives away ' + extra + '. Take it back?',
     mistake: c.name + ': There was something better there. We\'ll look at it afterwards.',
     good: c.name + ': Good move.',
     end: c.name + ': ' + (extra || 'Good game.') + ' Let\'s look at the key moments.'
@@ -8937,6 +9063,8 @@ async function playStart(opts) {
   const ch = C.load(opts.fen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'); if (!ch) return;
   const you = opts.color === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : opts.color;
   PLAY.game = { gm: opts.gm || null, startFen: ch.fen(), fen: ch.fen(), you, elo: opts.elo, teach: opts.teach, label: opts.label || 'New game', moves: [], fens: [ch.fen()], evals: [], takebacks: 0, hints: 0, hintStep: 0, over: null, talk: coachLine('start', opts.gm ? 'A position from ' + opts.gm.name + '\'s games, where several moves were fine. Play the one you would choose, and I will tell you theirs.' : opts.label && opts.label !== 'New game' ? 'From your game: ' + opts.label + '.' : null) };
+  const tc0 = theCoach(), moods = tc0 && tc0.c.moods;
+  if (moods && moods.length) { PLAY.game.mood = moods[Math.floor(Math.random() * moods.length)]; PLAY.game.talk = tc0.c.name + ': ' + PLAY.game.mood.say + ' ' + PLAY.game.talk.replace(tc0.c.name + ': ', ''); }
   PLAY.on = true; renderPlay();
   await playTurn();
 }
@@ -9501,7 +9629,7 @@ function reviewEntryHTML(c) {
 }
 function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText, PLAY };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText, PLAY, policyFor, openLesson, setLayerManual, playStart, lessonMood: m => { LESSON_MOOD = m; }, lesson: () => OVSTATE };
 
 init();
 }

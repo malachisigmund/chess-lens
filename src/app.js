@@ -726,10 +726,9 @@ function axisHTML(vals, target, onDark) {
 function axObj(ax) { return { attacking: ax[0], emotional: ax[1], intuitive: ax[2], studious: ax[3] }; }
 // How strictly a lesson position is judged depends on your coach's grading mode (src/coaches.js):
 // mirror = forgiving where you are weak, strict (the coach's own move) where you are strong; growth = forgiving
-// unless this is already one of your strengths; exact = only the best move. Other modes use the default tolerance for now.
+// unless this is already one of your strengths. policyFor turns this and the rest of the mode into one rule.
 function groundFor(it) {
   const L = currentLayer(), coach = L && C.COACHES && C.COACHES[L.id], mode = coach && coach.grading ? coach.grading.mode : 'mirror';
-  if (mode === 'exact') return { mode: 'exact', skill: null };
   if (mode !== 'mirror' && mode !== 'growth') return null;
   const R = ensureReport(); if (!R || !R.SW) return null;
   const keys = new Set((it.themes || []).map(t => 'theme_' + t));
@@ -744,6 +743,30 @@ function groundFor(it) {
   const skill = hits.slice().sort((a, b) => Math.abs(b.score) - Math.abs(a.score))[0];
   if (mode === 'growth') return m < 0.25 ? { mode: 'weak', skill } : null;
   return m <= -0.25 ? { mode: 'weak', skill } : m >= 0.25 ? { mode: 'strong', skill } : null;
+}
+// How a lesson position is judged: your coach's grading mode (src/coaches.js) as one rule, once the engine lines are in.
+// accept 'coach': only the coach's own move (its layerPick, the move it calls best) counts. Otherwise any move that loses
+// less than tol counts; with spirit, a sound move against the coach's style is turned down and one in its style gets
+// more room. exact = always the coach's move; mirror/growth use your strong and weak ground (groundFor); pressure is
+// strict when you are worse and relaxed when you are better; strictIn makes a coach strict in sharp positions or in
+// winning endgames; mood (the Wildcard) asks what kind of day it is.
+let LESSON_MOOD = null;
+function currentCoach() { const L = currentLayer(); return L && C.COACHES ? C.COACHES[L.id] : null; }
+function policyFor(it, ls, ground, tol) {
+  const coach = currentCoach(), g = (coach && coach.grading) || { mode: 'mirror' };
+  const P = { accept: 'good', tol, spirit: false, why: '' };
+  const bl = ls && ls[0], wp = bl ? C.lineWP(bl) : 50;
+  const endgame = () => (it.phase || C.phaseOf(C.load(it.fen), +it.fen.split(' ')[5])) === 'endgame';
+  if (g.mode === 'exact') return Object.assign(P, { accept: 'coach', why: 'only accepts their own best move' });
+  if (g.mood && LESSON_MOOD) return LESSON_MOOD === 'good' ? Object.assign(P, { accept: 'coach', why: 'is demanding on a good day: only their own move counts' }) : Object.assign(P, { tol: Math.max(tol, 5), why: 'is gentle on a rough day: any good move counts' });
+  if (g.strictIn === 'sharp' && bl && C.positionCharacter(it.fen, ls) === 'sharp') return Object.assign(P, { accept: 'coach', why: 'wants their own combination in a sharp position like this' });
+  if (g.strictIn === 'winningEndgame' && bl && wp >= 70 && endgame()) return Object.assign(P, { accept: 'coach', why: 'wants precise technique in a winning endgame: only their own move counts' });
+  if (g.mode === 'pressure' && bl && wp <= 40) return Object.assign(P, { tol: 1.5, why: 'is strict when you are worse: only a move that holds counts' });
+  if (g.mode === 'pressure' && bl && wp >= 60) return Object.assign(P, { tol: Math.max(tol, 6), why: 'is relaxed when you are better: any good move counts' });
+  if (g.mode === 'spirit') return Object.assign(P, { spirit: true, why: 'welcomes any sound move in their style, and turns down a sound move against it' });
+  if (ground && ground.mode === 'strong') return Object.assign(P, { accept: 'coach', why: 'is exacting on your strong ground (' + ground.skill.label + '): only their own move counts' });
+  if (ground && ground.mode === 'weak') return Object.assign(P, { tol: Math.max(tol, 5), why: 'is forgiving on ground you are still building (' + ground.skill.label + '): any good move counts' });
+  return P;
 }
 function coachHTML(id) {
   const c = C.COACHES && C.COACHES[id]; if (!c) return '';
@@ -975,20 +998,36 @@ async function openLesson(lesson, idx) {
     '<div>' + conceptHTML + '<h2>Read the position</h2>' + (D ? sidesHTML(D) + '<h3 style="margin-top:14px">How to read it, step by step</h3>' + stepsHTML(D) : '') + '<div id="lpMagic"></div></div></div>');
   const board = Board($('#lpBoard'), { interactive: true });
   board.set(it.fen, { orient: turn });
-  const st = { lines: null, solved: false, hints: 0, attempts: 0, ground: groundFor(it) };
-  OVSTATE = st;
-  if (st.ground && activeLayer()) $('#lpPrompt').insertAdjacentHTML('afterend', '<p class="note">' + (st.ground.mode === 'exact' ? esc(coachName()) + ' only accepts the best move.' : st.ground.mode === 'strong' ? 'Strong ground for you (' + esc(st.ground.skill.label) + '): only ' + esc(coachName()) + '\'s own move counts.' : 'Ground you are still building (' + esc(st.ground.skill.label) + '): any good move counts.') + '</p>');
-  const linesP = Engine.analyse(it.fen, { depth: 15, multipv: 3 }).then(r => { st.lines = r.lines; return r.lines; }).catch(() => null);
-  const bestLine = () => (st.lines && st.lines[0]) || { pv: it.pv || [it.best], cp: it.cp, mate: it.mate };
+  const st = { fen: it.fen, lines: null, solved: false, hints: 0, attempts: 0, ground: groundFor(it), board: null };
+  OVSTATE = st; st.board = board;
+  $('#lpPrompt').insertAdjacentHTML('afterend', '<div id="lpRule"></div>');
+  const showRule = () => { const el = $('#lpRule'); if (!el || !activeLayer()) return; const P = st.policy; el.innerHTML = P && P.why ? '<p class="note">' + esc(coachName()) + ' ' + esc(P.why) + '.</p>' : ''; };
+  const cc0 = currentCoach();
+  if (cc0 && cc0.grading && cc0.grading.mood && !LESSON_MOOD) {
+    $('#lpRule').insertAdjacentHTML('beforebegin', '<div class="row" id="lpMood" style="align-items:center"><span class="note">' + esc(cc0.name) + ': How is today going?</span><button type="button" id="lpMoodGood">Good day</button><button type="button" id="lpMoodRough">Rough day</button></div>');
+    const pickMood = m => { LESSON_MOOD = m; const e = $('#lpMood'); if (e) e.remove(); if (st.lines) { st.policy = policyFor(it, st.lines, st.ground, tol); showRule(); } };
+    $('#lpMoodGood').onclick = () => pickMood('good'); $('#lpMoodRough').onclick = () => pickMood('rough');
+  }
   const tol = lesson.tol || (it.kind === 'squeeze' ? 4 : 3);
+  const linesP = Engine.analyse(it.fen, { depth: 15, multipv: 3 }).then(async r => {
+    st.lines = r.lines;
+    if (activeLayer()) { await loadLayers(); st.pick = r.lines.length >= 2 ? C.layerPick(it.fen, r.lines, activeLayer()) : null; }
+    st.policy = policyFor(it, r.lines, st.ground, tol); showRule();
+    return r.lines;
+  }).catch(() => null);
+  const bestLine = () => (st.lines && st.lines[0]) || { pv: it.pv || [it.best], cp: it.cp, mate: it.mate };
+  // the line shown as the answer: the coach's own move when you have a coach (it is the best move as far as it is concerned)
+  const answerLine = () => { const p = st.pick, l = p && st.lines && st.lines.find(x => x.pv && x.pv[0] === p.uci); return l || bestLine(); };
   const showCorrect = (uci, how, mp) => {
     st.solved = true;
-    const bl = bestLine();
+    // the line shown and explained: your move when it is the best or the coach's own, otherwise the coach's answer
+    const bl = (how === 'patron' || how === 'best') && (st.lines || []).find(x => x.pv && x.pv[0] === uci) || (how === 'best' ? bestLine() : answerLine());
     const ex = C.explainBest(it.fen, bl, prevMove);
-    const mySan = C.sanOf(it.fen, uci);
-    let h = '<div class="verdict ok"><h3>' + (how === 'shown' ? 'The answer: ' + esc(C.sanOf(it.fen, bl.pv[0])) : how === 'best' ? esc(mySan) + ' is correct' : how === 'patron' ? esc(mySan) + ' is ' + esc(coachName()) + '\'s move' : esc(mySan) + ' works too') + '</h3>' +
-      (how === 'patron' && mp ? '<p>' + esc(mp.reason || '') + (mp.objective ? ' It is the engine\'s top move too.' : ' The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>, about as good.') + '</p>' : '') +
-      (how === 'good' ? '<p>' + (st.ground && st.ground.mode === 'weak' ? 'This is ground you are still building (' + esc(st.ground.skill.label) + '), so any good move counts. ' : 'Your move is within ' + tol + '% of the engine\'s choice. ') + 'The engine\'s top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>.</p>' : '') +
+    const mySan = C.sanOf(it.fen, uci), cn = coachName(), P = st.policy || {};
+    const own = activeLayer() && st.pick ? cn + '\'s own move here: <b>' + esc(C.sanOf(it.fen, st.pick.uci)) + '</b>.' : 'The top move was <b>' + esc(C.sanOf(it.fen, bl.pv[0])) + '</b>.';
+    let h = '<div class="verdict ok"><h3>' + (how === 'shown' ? 'The answer: ' + esc(C.sanOf(it.fen, bl.pv[0])) : how === 'best' ? esc(mySan) + ' is correct' : how === 'patron' ? esc(mySan) + ' is ' + esc(cn) + '\'s move' : how === 'spirit' ? esc(mySan) + ' is in ' + esc(cn) + '\'s spirit' : esc(mySan) + ' works too') + '</h3>' +
+      (how === 'patron' && mp && mp.reason ? '<p>' + esc(mp.reason) + '</p>' : '') +
+      (how === 'good' || how === 'spirit' ? '<p>' + (P.why && activeLayer() ? esc(cn) + ' ' + esc(P.why) + '. ' : 'Your move is within ' + (P.tol || tol) + '% of the best move. ') + own + '</p>' : '') +
       '<p><b>Why it works:</b> ' + esc(ex.text) + '</p><div class="line">' + esc(ex.line) + '</div>' + (ex.tags.length ? ex.tags.map(t => '<span class="tag">' + esc(t.tag) + '</span>').join('') : '') +
       (it.src === 'master' && it.playedSan ? '<p class="note">In the game, ' + esc(it.gm) + ' played <b>' + esc(it.playedSan) + '</b>' + (it.played === bl.pv[0] ? ', the engine\'s choice too.' : '.') + '</p>' : '') +
       (it.src === 'mine' && it.playedSan ? '<p class="note">In your game you played <b>' + esc(it.playedSan) + '</b>.</p>' : '') +
@@ -1005,7 +1044,7 @@ async function openLesson(lesson, idx) {
     if (!activeLayer()) return;
     const mp = C.layerPick(it.fen, ls, activeLayer()); if (!mp) return;
     const san = C.sanOf(it.fen, mp.uci);
-    $('#lpMagic').innerHTML = '<div class="card" style="margin-top:14px"><h3>' + esc(mp.layer.name) + '\'s choice: ' + esc(san) + '</h3><p class="note"><span class="tag">' + esc(mp.mode) + '</span>' + (mp.objective ? 'Same as the engine\'s top move. ' : 'Within ' + mp.lossVsBest.toFixed(1) + '% of the top move. ') + esc(mp.reason) + '</p></div>';
+    $('#lpMagic').innerHTML = '<div class="card" style="margin-top:14px"><h3>' + esc(coachName()) + '\'s choice: ' + esc(san) + '</h3><p class="note"><span class="tag">' + esc(mp.mode) + '</span>' + esc(mp.reason) + '</p></div>';
   };
   board.onMove = async (uci) => {
     if (st.solved) return;
@@ -1015,34 +1054,37 @@ async function openLesson(lesson, idx) {
     $('#lpVerdict').innerHTML = '<p class="note">Checking ' + esc(m.san) + '…</p>';
     const ls = st.lines || await linesP;
     const bl = bestLine();
+    const P = st.policy || (st.policy = policyFor(it, ls, st.ground, tol));
+    const mp = st.pick, cn = coachName(), isCoach = !!(mp && uci === mp.uci);
     const inLines = (ls || []).find(l => l.pv[0] === uci);
-    const good = uci === bl.pv[0] || (inLines && C.lineWP(bl) - C.lineWP(inLines) < tol);
-    // strong ground: only the coach's own move counts (the layer's pick among near-equal moves, not the engine's)
-    if (st.ground && st.ground.mode === 'strong' && ls && ls.length >= 2 && activeLayer()) {
-      await loadLayers();
-      const mp = C.layerPick(it.fen, ls, activeLayer());
-      if (mp && uci === mp.uci) return showCorrect(uci, 'patron', mp);
-      if (mp && good) {
-        const cn = coachName();
-        $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(m.san) + ' is a good move, but not ' + esc(cn) + '\'s</h3><p>This is your strong ground (' + esc(st.ground.skill.label) + '), so ' + esc(cn) + ' only accepts the move they would play here. Which move fits their way of playing?</p><div class="row"><button type="button" id="lpRetry">Try again</button></div></div>';
-        $('#lpRetry').onclick = () => { board.set(it.fen, { orient: turn }); $('#lpVerdict').innerHTML = ''; };
-        return;
-      }
-    }
-    if (uci === bl.pv[0]) return showCorrect(uci, 'best');
-    if (st.ground && st.ground.mode === 'exact' && !c.isCheckmate()) {
-      $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(m.san) + ' is not the best move</h3><p>' + esc(coachName()) + ' only accepts the best move. Look again.</p><button type="button" class="alt" id="lpRetry">Try again</button></div>';
+    let after = null, ex = null, loss = inLines ? C.lineWP(bl) - C.lineWP(inLines) : null;
+    const study = async () => {
+      if (ex) return;
+      try { const r = await Engine.analyse(c.fen(), { depth: 13, multipv: 1 }); after = r.lines[0] || { cp: 0, pv: [] }; } catch (e) { after = { cp: 0, pv: [] }; }
+      ex = C.explainAttempt(it.fen, uci, after, bl, prevMove);
+    };
+    if (c.isCheckmate()) loss = 0;
+    if (loss == null) { await study(); loss = ex.loss; }
+    const retry = (title, why) => {
+      $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + title + '</h3><p>' + why + '</p><div class="row"><button type="button" id="lpRetry" class="alt">Try again</button></div></div>';
       $('#lpRetry').onclick = () => { board.set(it.fen, { orient: turn }); $('#lpVerdict').innerHTML = ''; };
-      return;
+    };
+    if (c.isCheckmate()) return showCorrect(uci, isCoach ? 'patron' : 'best', mp);
+    if (P.accept === 'coach') {
+      if (isCoach || (!mp && uci === bl.pv[0])) return showCorrect(uci, mp ? 'patron' : 'best', mp);
+      if (loss < tol) return retry(esc(m.san) + ' is a good move, but not ' + esc(cn) + '\'s', esc(cn) + ' ' + esc(P.why) + '. Which move fits their way of playing?');
+    } else {
+      if (P.spirit && !isCoach && loss < Math.max(tol, 5) && activeLayer()) {
+        const f = C.styleFit(it.fen, uci, activeLayer());
+        const vals = C.styleValues(activeLayer()).slice(0, 2).map(d => C.VALUE[d]).filter(Boolean).join(' and ');
+        if (f && f.level === 'against') return retry(esc(m.san) + ' holds, but it is not ' + esc(cn) + '\'s kind of move', esc(cn) + ' plays for ' + esc(vals) + '. Find a sound move that does that.');
+        if (f && (f.level === 'in' || f.level === 'strong')) return showCorrect(uci, 'spirit');
+      }
+      if (isCoach) return showCorrect(uci, 'patron', mp);
+      if (uci === bl.pv[0]) return showCorrect(uci, 'best');
+      if (loss < P.tol) return showCorrect(uci, 'good');
     }
-    // weak ground: any good move is accepted (anything the engine rates Good or better)
-    const tolHere = st.ground && st.ground.mode === 'weak' ? Math.max(tol, 5) : tol;
-    if (inLines && C.lineWP(bl) - C.lineWP(inLines) < tolHere) return showCorrect(uci, 'good');
-    if (c.isCheckmate()) return showCorrect(uci, 'good');
-    let after;
-    try { const r = await Engine.analyse(c.fen(), { depth: 13, multipv: 1 }); after = r.lines[0] || { cp: 0, pv: [] }; } catch (e) { after = { cp: 0, pv: [] }; }
-    const ex = C.explainAttempt(it.fen, uci, after, bl, prevMove);
-    if (ex.loss < (st.ground && st.ground.mode === 'weak' ? Math.max(tol, 5) : tol)) return showCorrect(uci, 'good');
+    await study();
     const refu = after.pv && after.pv[0];
     $('#lpVerdict').innerHTML = '<div class="verdict no"><h3>' + esc(ex.san) + ' is ' + (ex.verdict === 'blunder' ? 'a blunder' : ex.verdict === 'mistake' ? 'a mistake' : 'not the best') + '</h3><p>Winning chances drop from ' + Math.round(ex.wpBest) + '% to ' + Math.round(ex.wpTry) + '%.</p><p><b>Why it\'s wrong:</b> ' + esc(ex.text) + '</p>' + (ex.refutation ? '<div class="line">' + esc(ex.refutation) + '</div>' : '') + (ex.tags && ex.tags.length ? ex.tags.map(t => '<span class="tag">' + esc(t.tag) + '</span>').join('') : '') + '<div class="row" style="margin-top:8px"><button type="button" id="lpRetry" class="alt">Try again</button></div></div>';
     if (refu) board.setArrows([{ u: refu, c: '#c8372d' }]);
@@ -1050,17 +1092,17 @@ async function openLesson(lesson, idx) {
   };
   $('#lpHint').onclick = async () => {
     st.hints++;
-    const bl = bestLine();
+    await linesP; const bl = answerLine();
     if (st.hints === 1) {
       const tags = (it.themes && it.themes.length ? it.themes : C.detectMotifs(it.fen, bl.pv[0], bl.pv.slice(1), { mate: bl.mate }).map(t => t.tag)).filter(t => t !== 'Endgame technique' && t !== 'Squeeze');
       $('#lpVerdict').innerHTML = '<p class="note"><b>Hint:</b> ' + (it.kind === 'squeeze' ? 'look at your opponent\'s best plan and take it away.' : tags.length ? 'the theme is ' + esc(tags.slice(0, 2).join(' + ')) + '.' : 'start with the most forcing moves.') + ' Tap Hint again for the piece.</p>';
     } else {
-      await linesP; const b2 = bestLine();
+      const b2 = answerLine();
       board.hint = b2.pv[0].slice(0, 2); board.set(board.fen, { orient: turn, hint: b2.pv[0].slice(0, 2) });
       $('#lpVerdict').innerHTML = '<p class="note"><b>Hint:</b> move the piece on ' + esc(b2.pv[0].slice(0, 2)) + '.</p>';
     }
   };
-  $('#lpShow').onclick = async () => { await linesP; showCorrect(bestLine().pv[0], 'shown'); };
+  $('#lpShow').onclick = async () => { await linesP; showCorrect(answerLine().pv[0], 'shown'); };
   $('#lpNext').onclick = () => {
     if (idx + 1 < lesson.items.length) return openLesson(lesson, idx + 1);
     // end of the lesson: a good coach always asks if there are questions

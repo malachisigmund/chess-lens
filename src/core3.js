@@ -129,13 +129,28 @@ function priorTol(ax) { const [A, E, , S] = ax; return Math.max(1.2, Math.min(4.
 /* weights fitted from each grandmaster's real choices are merged in from layers.json when available */
 let FITTED = {}, SCALE = null, AVG = null;
 let SACREF = null;
-function setFitted(obj) { FITTED = (obj && obj.fitted) || {}; SCALE = (obj && obj.scale) || null; AVG = (obj && obj.avg) || null; SACREF = (obj && obj.sacRef) || null; }
+function setFitted(obj) { MEANS = null; FITTED = (obj && obj.fitted) || {}; SCALE = (obj && obj.scale) || null; AVG = (obj && obj.avg) || null; SACREF = (obj && obj.sacRef) || null; }
 function sacRef() { return SACREF; }
 function normTo(w, n) { const L = Math.sqrt(DIMS.reduce((a, d) => a + (w[d] || 0) ** 2, 0)) || 1; return Object.fromEntries(DIMS.map(d => [d, (w[d] || 0) / L * n])); }
 // layer = personality profile (60%) + what masters in general prefer among equal moves (25%) + this master's own deviations
+// BLEND_P: how much the row's prior (from its four axes) counts against its two players' fitted choices, using only
+// what is distinctive about the row (CENTER below). Measured held out (tools/fitrows.js TUNE, 5 folds): how often each
+// coach, run as the app runs it, picks its players' move among the near-equal ones, and on the 62 test positions how
+// often two coaches pick the same move. The uncentered prior at 0.6: 45.8%, 77% alike. Centered at 0.6 (used): 46.6%,
+// 58% alike. No prior: 48.4%, 61% alike, but rows lose their identity (the Caveman's top value becomes safety). The
+// centered prior keeps each row's own lean for about 2 points of fidelity.
+let BLEND_P = 0.6;
+// CENTER: use only what is distinctive about the row's prior (the prior minus its mean over the 16 rows); the shared part
+// of the prior is the same for every coach, so it only makes the coaches alike
+let CENTER = 1, PRIOR_MEAN = null;
+function priorMean() {
+  if (PRIOR_MEAN) return PRIOR_MEAN;
+  const ps = PERSONALITIES.map(p => normTo(priorWeights(p.ax), 1.6));
+  return (PRIOR_MEAN = Object.fromEntries(DIMS.map(d => [d, ps.reduce((a, v) => a + v[d], 0) / ps.length])));
+}
 function blend(prior, fit) {
-  const p = normTo(prior, 1.6), a = AVG ? normTo(AVG, 1.6) : null;
-  return Object.fromEntries(DIMS.map(d => [d, 0.6 * p[d] + (a ? 0.25 * a[d] : 0) + (fit && AVG ? 0.6 * (fit.w[d] - AVG[d]) : 0)]));
+  const p0 = normTo(prior, 1.6), m = CENTER ? priorMean() : null, p = m ? Object.fromEntries(DIMS.map(d => [d, p0[d] - m[d]])) : p0, a = AVG ? normTo(AVG, 1.6) : null;
+  return Object.fromEntries(DIMS.map(d => [d, BLEND_P * p[d] + (a ? 0.25 * a[d] : 0) + (fit && AVG ? 0.6 * (fit.w[d] - AVG[d]) : 0)]));
 }
 // Match a profile to a row: your side of each axis picks the row (as in Chess.com's quiz). ax = [attacking, emotional,
 // intuitive, studious], each -1..1. score = how strongly you sit on that row's side of each axis (max 4);
@@ -148,17 +163,57 @@ function rankRows(ax) {
 }
 // Every layer has the same structure: its weights, plus a sharp-position and a quiet-position variant,
 // each fitted on its two players' own choices (layers.json "fitted", keyed by layer id).
+// Spread: every coach's weights share a large common part (the average of all players, and what the four axes have in
+// common), and that part makes coaches pick the same moves. Each weight vector is pushed away from the mean of all 16
+// coaches (of the same mode) by SPREAD times its own difference from it, then scaled back to its own size: what is
+// distinctive about a coach counts for more, what every coach shares for less. Tuned in tools (HOW-STYLE-WORKS.md).
+let SPREAD = 0.4, MEANS = null;
+// FITTED_LOSS: how much each coach gives up for style. 0: a fixed 0.35 for every coach. 1: the rate its own players
+// traded win-% points for style (the fit's loss weight, layers.json lossW): masters treat soundness as nearly everything,
+// so the style becomes a tie-break and the coaches stop differing. 2 (used): 0.35 on average, scaled per coach by how much
+// its players traded compared with the other rows' players (Grappler, Swindler, Mad Scientist the most, Assassin the least).
+let FITTED_LOSS = 2;
+function setSpread(k, p, fl, c) { SPREAD = k; if (p != null) BLEND_P = p; if (fl != null) FITTED_LOSS = fl; if (c != null) CENTER = c; MEANS = null; }
+function getSpread() { return [SPREAD, BLEND_P, FITTED_LOSS, CENTER]; }
+// the loss weight for weights w: the fitted rate (for weights of size 1.6) scaled to w's size, or the fixed 0.35
+function lossWFor(f, w, main) {
+  if (!FITTED_LOSS || !f || f.lossW == null) return 0.35;
+  if (FITTED_LOSS === 2) {
+    const all = PERSONALITIES.map(p => FITTED[p.id] && FITTED[p.id].lossW).filter(x => x != null), mean = all.reduce((a, b) => a + b, 0) / (all.length || 1);
+    return +(0.35 * (main || f).lossW / mean).toFixed(3);
+  }
+  const n = Math.sqrt(DIMS.reduce((a, d) => a + (w[d] || 0) ** 2, 0)); return f.lossW * n / 1.6;
+}
+function meansOf() {
+  if (MEANS) return MEANS;
+  const acc = {};
+  for (const p of PERSONALITIES) {
+    const prior = priorWeights(p.ax), fit = FITTED[p.id];
+    const add = (key, w) => { const a = acc[key] = acc[key] || { n: 0, w: Object.fromEntries(DIMS.map(d => [d, 0])) }; a.n++; for (const d of DIMS) a.w[d] += w[d]; };
+    add('main', blend(prior, fit));
+    for (const m of ['sharp', 'quiet']) if (fit && fit[m]) add(m, blend(prior, fit[m]));
+  }
+  MEANS = Object.fromEntries(Object.entries(acc).map(([k, a]) => [k, Object.fromEntries(DIMS.map(d => [d, a.w[d] / a.n]))]));
+  return MEANS;
+}
+function spread(w, key) {
+  const M = SPREAD ? meansOf() : null, m = M && (M[key] || M.main); if (!m) return w;
+  const size = v => Math.sqrt(DIMS.reduce((a, d) => a + v[d] * v[d], 0)) || 1;
+  const out = Object.fromEntries(DIMS.map(d => [d, w[d] + SPREAD * (w[d] - m[d])])), f = size(w) / size(out);
+  return Object.fromEntries(DIMS.map(d => [d, out[d] * f]));
+}
 function layerFor(id) {
   const p = PERSONALITIES.find(x => x.id === id) || PERSONALITIES[0];
   const prior = priorWeights(p.ax), tol = priorTol(p.ax);
   const fit = FITTED[p.id];
-  const layer = { id: p.id, name: p.name, gm: p.gm, personality: p, w: blend(prior, fit), tol, modes: null,
+  const layer = { id: p.id, name: p.name, gm: p.gm, personality: p, w: spread(blend(prior, fit), 'main'), tol, modes: null,
     fit: fit ? { from: p.players.map(playerName).join(' and '), players: p.players.map(k => ({ key: k, name: playerName(k), online: isOnline(k), n: fit.players && fit.players[k] ? fit.players[k].n : 0 })), n: fit.n, styleHit: fit.styleHit, chance: fit.chance } : null };
   // sharp / quiet variants where the two players gave enough positions of that kind (80+)
+  layer.lossW = lossWFor(fit, layer.w);
   if (fit && (fit.sharp || fit.quiet)) {
     layer.modes = {};
-    if (fit.sharp) layer.modes.sharp = { label: 'sharp positions', w: blend(prior, fit.sharp), tol: Math.min(4.5, tol + 1) };
-    if (fit.quiet) layer.modes.quiet = { label: 'quiet positions', w: blend(prior, fit.quiet), tol: Math.max(1.2, tol - 0.5) };
+    if (fit.sharp) { const w = spread(blend(prior, fit.sharp), 'sharp'); layer.modes.sharp = { label: 'sharp positions', w, tol: Math.min(4.5, tol + 1), lossW: lossWFor(fit.sharp, w, fit) }; }
+    if (fit.quiet) { const w = spread(blend(prior, fit.quiet), 'quiet'); layer.modes.quiet = { label: 'quiet positions', w, tol: Math.max(1.2, tol - 0.5), lossW: lossWFor(fit.quiet, w, fit) }; }
   }
   return layer;
 }
@@ -167,13 +222,17 @@ function zIntent(x) {
   for (const d of DIMS) out[d] = SCALE && SCALE[d] ? (x[d] - SCALE[d][0]) / (SCALE[d][1] || 1) : x[d];
   return out;
 }
-function layerPick(fen, lines, layerId) {
+// a coach's weights shifted for one game (o.tilt: dimension -> amount added), e.g. the Wildcard's mood that game
+function tilted(w, tilt) { return tilt ? Object.fromEntries(DIMS.map(d => [d, (w[d] || 0) + (tilt[d] || 0)])) : w; }
+function layerPick(fen, lines, layerId, o) {
   if (!lines || !lines.length) return null;
   const layer = layerFor(layerId);
   const best = lines[0], wBest = lineWP(best);
   let w = layer.w, tol = layer.tol, modeLabel = layer.name;
   const char = C.positionCharacter(fen, lines);
-  if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; modeLabel = layer.name + ', ' + layer.modes[char].label; }
+  let lw = layer.lossW;
+  if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; lw = layer.modes[char].lossW; modeLabel = layer.name + ', ' + layer.modes[char].label; }
+  w = tilted(w, o && o.tilt);
   if (best.mate != null && best.mate > 0) return { uci: best.pv[0], layer, mode: modeLabel, objective: true, reason: 'A forced mate: no style overrides that.', why: [] };
   const F0 = features(fen);
   const cands = lines.filter(l => l.pv && l.pv[0] && wBest - lineWP(l) <= tol && !(wBest >= 50 && lineWP(l) < 50));
@@ -182,7 +241,7 @@ function layerPick(fen, lines, layerId) {
     const it = intents(fen, l.pv[0], F0); if (!it) continue;
     const z = zIntent(it.x);
     let score = 0; for (const d of DIMS) score += (w[d] || 0) * z[d];
-    score -= (wBest - lineWP(l)) * 0.35;
+    score -= (wBest - lineWP(l)) * lw;
     if (!top || score > top.score) top = { l, z, score, it };
   }
   if (!top) return { uci: best.pv[0], layer, mode: modeLabel, objective: true, reason: '', why: [] };
@@ -273,11 +332,13 @@ function humanMove(fen, lines, o) {
   const s = pick(cands, c => -c.loss / lv.T);                       // 1. how good
   if (!o.layerId) return { uci: s.u, loss: s.loss };
   const layer = layerFor(o.layerId); let w = layer.w, tol = layer.tol;  // 2. which one, by style
-  const char = C.positionCharacter(fen, lines); if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; }
+  let lw = layer.lossW;
+  const char = C.positionCharacter(fen, lines); if (layer.modes && layer.modes[char]) { w = layer.modes[char].w; tol = layer.modes[char].tol; lw = layer.modes[char].lossW; }
+  w = tilted(w, o.tilt);
   const good = s.loss <= tol, F0 = (o.cache && o.cache.__F0) || features(fen); if (o.cache) o.cache.__F0 = F0;
   const pool = cands.filter(c => good ? c.loss <= tol && !(wBest >= 50 && lineWP(c.l) < 50) : c.loss >= s.loss * 0.5 && c.loss <= s.loss * 1.5 + 2);
   const zOf = u => { const k = o.cache && o.cache[u]; if (k !== undefined) return k; const it = intents(fen, u, F0), z = it ? zIntent(it.x) : null; if (o.cache) o.cache[u] = z; return z; };
-  for (const c of pool) { let sc = 0; const z = zOf(c.u); if (z) for (const d of DIMS) sc += (w[d] || 0) * z[d]; c.style = sc - 0.35 * c.loss; }
+  for (const c of pool) { let sc = 0; const z = zOf(c.u); if (z) for (const d of DIMS) sc += (w[d] || 0) * z[d]; c.style = sc - lw * c.loss; }
   const ch = pool.length ? pick(pool, c => c.style / 0.25) : s;
   return { uci: ch.u, loss: ch.loss, styled: ch !== s, good };
 }
@@ -477,5 +538,5 @@ function errorMechanics(fenBefore, uci, e1) {
   return out;
 }
 
-Object.assign(C, { humanLevel, humanMove, sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, strengthAt, coachPickProbs, coachPick, scoreTest, valueSentence, mistakeCauses, errorMechanics });
+Object.assign(C, { humanLevel, humanMove, setSpread, getSpread, tilted, sacRef, sacrificeProfile, summariseSacs, PLAYER_NAMES, playerName, isOnline, rankRows, DIMS, DIM_LABEL, intents, planNotes, PERSONALITIES, priorWeights, priorTol, setFitted, layerFor, layerPick, zIntent, strengthAt, coachPickProbs, coachPick, scoreTest, valueSentence, mistakeCauses, errorMechanics });
 })(typeof window !== 'undefined' ? window : globalThis);

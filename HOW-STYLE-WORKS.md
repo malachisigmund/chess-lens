@@ -79,13 +79,32 @@ Plain Stockfish grades every game. No style or layer touches the grading.
 
 7. **What the layer does** (`core3.js` → `layerFor`, `layerPick`).
    - A layer is a weight vector over 10 move "intents" (`DIMS`). The weights are:
-     - 60% the row's profile (`priorWeights(ax)`);
+     - 60% what is distinctive about the row's profile (`priorWeights(ax)` minus its mean
+       over the 16 rows: the shared part only made coaches alike);
      - 25% the average of all layers;
-     - plus the row's own fitted deviations from `layers.json`.
-   - Every layer has the same structure: overall weights, plus separate weights for sharp
-     and quiet positions, all fitted on its two players.
+     - plus 60% of the row's own fitted deviations from `layers.json`;
+     - then a spread step (`SPREAD` 0.4): each vector is pushed away from the mean of all 16
+       by 0.4 times its own difference from it, and scaled back to its own size.
+   - Each coach trades win-% points for style at its own rate (`lossW`): 0.35 on average,
+     scaled by how much its two players traded soundness for style compared with the other
+     rows' players (Grappler, Swindler and Mad Scientist trade the most, Assassin the least).
+   - Sharp and quiet variants are fitted on every decision of that kind by the row's two
+     players, and kept only where they beat the main weights on held-out positions: today
+     sharp variants for Caveman, Romantic and Swindler, and quiet variants for Anaconda,
+     Artist, Machine, Mastermind, Professor, Romantic, Swindler and Wildcard.
    - It is used only after grading: in lessons and game review, when several moves are
      nearly equal, it shows which one those players would pick.
+   - **How well it holds** (`tools/fitrows.js`, 5 folds by position, `layers.json`
+     `fitted[row].runtimeTest`): run as the app runs it, a coach picks its two players' move
+     among the near-equal ones 41-51% of the time on decisions it never saw, against about
+     32% by chance and 47-56% for a style-free rule that plays the move losing least. The
+     styles are real preferences, set deliberately stronger than the masters' own: masters
+     mostly play the near-equal move that loses least. With `TUNE`, the fit scores other
+     settings: no prior 48.4% (but rows lose their identity), the old uncentered prior
+     45.8%, centered (used) 46.6%. Coaches pick the same move on the 62 test positions 58%
+     of the time on average (77% before), with one pair above 85% (12 before).
+   - `tools/personacheck.js` checks that each coach's persona only stresses values in its
+     top four weights, and that its grading mode is one the code implements.
 
 ## The coach
 
@@ -96,7 +115,8 @@ The Coach tab pairs two parts, like the Director and the alien in Alien: Isolati
 - **The Coach** is the row's character from `coaches.js`, voiced by a small open language model running in the browser (WebLLM over WebGPU): free, no key, nothing leaves the device. Phones get Llama 3.2 1B or Qwen3 1.7B; laptops with built-in graphics get Qwen3 1.7B; a graphics card of its own or Apple silicon gets Qwen3 4B (8B on request) (`coachDevice`). If a model does not fit, the next smaller one is tried. Without WebGPU, a CPU model (wllama) or the built-in coach (templates) takes over.
 - **Speed and memory** (`makeGpuEngine`, `coachConvo`, `fitConvo`, `noteSpeed`): the model runs in a Web Worker, so loading it and writing never freeze the page; switching model frees the old one first. The conversation is kept word for word (system prompt = the coach + a player file written once per conversation; every message as actually sent, including the model's raw output), so the model reuses what it has already read and each reply only reads the new message. Context: 4096 tokens on laptops, 2048 on phones. When it overflows, old Analyst notes and the oldest turns are dropped in one go. The Status line shows how fast the last reply started and wrote; after a few replies it suggests a bigger or smaller model for the device. **It never stays stuck:** every wait on the model has a limit (iPhone Safari's WebGPU can wait on its queue forever without reporting an error), what you send while the coach is busy is queued and sent next, and Wake starts one load at a time. **Phones and crashes:** iPhones start on Tiny (processor) unless a graphics model has already worked on that phone, because Llama 3.2 1B crashed on its first prompt on the iPhones we know of. A model that crashes is remembered for the device (`cl_coachCrashed`) and the recommended pick skips it; on a phone where it never worked there is no restart (it would only crash again), just the built-in reply and a "Use Tiny" button.
 - **Teaching by archetype**: each coach has `lesson` in `coaches.js` (`reveal`: try first or show first; `ask`: its question before the answer; `tryPrompt`; `close`: what it has you do after). How it thinks (feel or calculation), what it leads with (the king or the pieces) and its tone come from the row's poles (`lensFor` in `explain.js`). The facts are the same for every coach; the way in is not.
-- **How a coach plays** (`humanMove` in `src/core3.js`): two separate questions per move. *How good* is the strength: the coach looks only as deep as a player of that rating (`HUMAN_LEVELS`: depth, how many moves it considers, and how much it lets slip), so it misses the tactics such a player misses. Calibrated by coach-vs-coach games graded like your games: about 67% accuracy at 850, 78% at 1200, 82% at 1600, 85% at 2000 (Chess.com players: roughly 65-78% at 800-1200, 72-83% at 1200-1600, 78-88% at 1600-2000, 83-92% above). *Which move of that quality* is the style, decided as on the Style tab (the layer's weights, its sharp/quiet variant): good moves come from the near-best ones, and mistakes from mistakes of about the same size, so they are in character. Measured: two different coaches pick the same move 30% of the time at 850 against 44% for the same coach twice (before: 40% against 44%, so style was mostly lost in the randomness).
+- **How a coach plays** (`humanMove` in `src/core3.js`): two separate questions per move. *How good* is the strength: the coach looks only as deep as a player of that rating (`HUMAN_LEVELS`: depth, how many moves it considers, and how much it lets slip), so it misses the tactics such a player misses. Calibrated by coach-vs-coach games graded like your games: about 67% accuracy at 850, 78% at 1200, 82% at 1600, 85% at 2000 (Chess.com players: roughly 65-78% at 800-1200, 72-83% at 1200-1600, 78-88% at 1600-2000, 83-92% above). *Which move of that quality* is the style, decided as on the Style tab (the layer's weights, its sharp/quiet variant): good moves come from the near-best ones, and mistakes from mistakes of about the same size, so they are in character. Measured: two different coaches pick the same move 18% of the time at 850 against 36% for the same coach twice, and 24% against 42% at 1600 (before the spread and centered prior: 30% against 44% at 850; before style chose within a quality: 40% against 44%). A coach with moods (the Wildcard) draws one per game, which shifts its weights for that game (`tilted`): sacrificial makes it the most attacking coach in play, greedy one of the safest.
+- **Grading by coach** (`policyFor` in `src/app.js`): each coach's `grading` in `coaches.js` becomes one rule per lesson position. *Exact*: only the coach's own move counts. *Mirror*: forgiving (any move within 5%) on ground you are still building, the coach's own move only on your strong ground; `strictIn` makes the Magician strict in sharp positions and the Technician in winning endgames. *Growth*: forgiving until an area becomes a strength; the Wildcard (`mood`) first asks whether it is a good day (its own move only) or a rough one (within 5%). *Spirit*: a sound move in the coach's style gets room (within 5%), a sound move against it is turned down. *Pressure*: strict when you are worse (within 1.5%), relaxed when you are better (within 6%). The answer shown is always the coach's own move.
 - **The coach's better move is its own:** in the walkthrough, hints and the end-of-game moments, the move a coach recommends is its style's pick among the near-best moves (`layerPick`), and the coach treats it as the best move, with no "the engine prefers…". Comparing it with the engine's single top move is the Director's business. It never recommends a move that gives anything away: the pick stays inside the style's tolerance and never crosses from winning to losing. Tactics questions stay objective.
 - **Style changes the coaching, not the facts** (`STYLE_Q`, `CURE`, `styleFit`, `styleTag`, `styleMarkers` in `src/explain.js`). A style's values are its layer's weights; a move's fit is those weights applied to the move's intents, and a move is "in style" in that style's top quarter (top tenth = strongly), expressing one of its three main values. What changes with the coach you have:
   - *Which moments get a lesson* (`reviewMoments`): the biggest blunders always, then mistakes that matter for your style count 40% more: an overreach (your kind of move that did not hold) or your kind of move missed (worth a lesson from a 5% loss instead of 8%).
@@ -154,7 +174,10 @@ A player who appears on two rows (Kasparov, Anand) has their games split between
   1. Run `node tools/scandecisions.js` for each player set. Set `GMS_JSON` to the player
      list and `CL_PGN_DIR` to the PGN folder; online files carry an `[Exemplar "username"]`
      header.
-  2. Run `node tools/fitrows.js layers.json stylepack.json dec*.json`.
+  2. Run `node tools/fitrows.js layers.json stylepack.json dec*.json`. Preparing the positions is
+     slow: `ROWS=rows.json` keeps them between runs, and `SHARD=0/2` and `SHARD=1/2` build them
+     on two cores (then merge the two files by `ix`). `TUNE="spread,prior,fittedLoss,center;..."`
+     scores other settings held out. Then run `node tools/personacheck.js`.
   3. Merge `stylepack.json` into `pack.json`.
 - **Check the axes on the masters**: run `node tools/validate.js`. It analyses each
   player's games as the app does and reports which row they land on.
