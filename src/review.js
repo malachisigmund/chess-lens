@@ -58,7 +58,8 @@ function wentWell(g) {
   const ahead = mine.filter(r => r.wpBefore >= 60).length;
   if (mine.length && ahead / mine.length >= 0.4) out.push('You were ahead for ' + ahead + ' of your ' + mine.length + ' moves' + (ahead / mine.length >= 0.7 ? ', in control most of the game.' : '.'));
   const best = mine.filter(r => r.cls === 'Brilliant' || r.cls === 'Great').concat(mine.filter(r => r.opp && r.opp.found && r.opp.kind === 'tactic'));
-  if (best.length) { const b = best[0]; out.push('Best moment: move ' + b.fullmove + ', ' + b.san + (b.cls === 'Brilliant' || b.cls === 'Great' ? ' (' + b.cls + ')' : ', where you found the tactic') + '.'); }
+  // the labels in human terms: Brilliant is a sacrifice that works, Great the only move that keeps it good
+  if (best.length) { const b = best[0]; out.push('Best moment: move ' + b.fullmove + ', ' + b.san + (b.cls === 'Brilliant' ? ' (Brilliant): you gave up material for it, and it worked' : b.cls === 'Great' ? ' (Great): the only move that kept your position this good; everything else was clearly worse' : ', where you found the tactic') + '.'); }
   const phases = {}; for (const r of mine) (phases[r.phase] = phases[r.phase] || []).push(r.acc);
   const ph = Object.entries(phases).filter(([, a]) => a.length >= 5).map(([p, a]) => [p, C.gameAcc(a)]).sort((a, b) => b[1] - a[1]);
   if (ph.length >= 2 && ph[0][1] - ph[ph.length - 1][1] >= 8) out.push('Your strongest phase was the ' + ph[0][0] + ' (' + ph[0][1].toFixed(0) + '%); the ' + ph[ph.length - 1][0] + ' (' + ph[ph.length - 1][1].toFixed(0) + '%) is where it slipped.');
@@ -121,7 +122,24 @@ async function momentCompare(m) {
   if (REVIEW.cmp[m.i]) return REVIEW.cmp[m.i];
   const [a, b] = [await afterMove(m.fen, m.uci), await afterMove(m.fen, await styleBest(m))];
   const cmp = a && b ? C.compareMoves(m.fen, a, b) : null;
+  if (cmp) await feared(m.fen, cmp);
   REVIEW.cmp[m.i] = cmp; return cmp;
+}
+// The reply a player fears: taking the piece the better move put en prise. The engine often doesn't play it
+// (it knows it loses), so its line never shows why the move is safe. Play the natural capture out instead, and say
+// what their real best reply is.
+async function feared(fen, cmp) {
+  try {
+    const bu = cmp.better.uci, cb = C.load(fen); if (!C.tryMove(cb, bu)) return;
+    const caps = cb.moves({ verbose: true }).filter(x => x.to === bu.slice(2, 4) && x.captured).sort((x, y) => 'pnbrqk'.indexOf(x.piece) - 'pnbrqk'.indexOf(y.piece));
+    if (!caps.length) return;
+    const rc = caps[0].from + caps[0].to + (caps[0].promotion || '');
+    if ((cmp.better.pv || [])[0] === rc) return; // the engine's own line already shows it
+    const c2 = C.load(cb.fen()); C.tryMove(c2, rc);
+    const r = await Engine.analyse(c2.fen(), { depth: 12, multipv: 1 }); const l = r && r.lines && r.lines[0]; if (!l || !l.pv) return;
+    cmp.objectionLine = [bu, rc].concat(l.pv.slice(0, 8));
+    if (cmp.better.pv && cmp.better.pv[0]) cmp.objectionNote = 'That is why they should not take: their best answer is ' + C.sanOf(cb.fen(), cmp.better.pv[0]) + '.';
+  } catch (e) { }
 }
 
 // chess words in the card become tappable: tap to see what they mean

@@ -113,6 +113,24 @@ chess together, disagree, and want the argument settled with a reason.
     attacking. The same retreat is "handing back the initiative" to a Magician and "a lost move unless it stops
     something" to a Mastermind. Big blunders are reviewed in every style.
 
+### From Chess.com forum threads where players asked why the engine liked a move (Dec 2026)
+
+16. **Answer the objection, at the point where people stop.** A beginner wrote off Nxe5 because after fxe5 they
+    would be "down a knight", and missed the rook that came next. The reply they fear is often one the engine
+    never plays (it knows it loses), so the engine's line never shows why the move is safe. The card now plays the
+    natural recapture out ("…that is where most players stop looking. Keep going: …") and says what their real
+    best reply is (`objection` in explain.js, `feared` in review.js).
+17. **Show what a move uncovers.** ...Ng4+ was a clearance: the knight got out of the bishop's way, with check, and
+    the bishop hit a trapped rook. People look at where a piece goes, not at what it leaves open (`clearance`).
+18. **Explain labels in human terms.** "Brilliant" confused people because it describes the engine, not how hard
+    the move was to find. Brilliant here means a sacrifice that worked; Great means the only move that kept the
+    position this good, and the summary says so.
+19. **Small opening gaps are principles, not numbers.** Nc3 at +0.5 against Bf4 at 0.0: the useful answer was
+    "play the obvious move first: the knight has one natural square, the bishop several" (`flexible`).
+20. **Winning is winning.** An engine prefers -12 to -6, but both win: a human who takes the queen instead of the
+    engine's sacrifice did nothing wrong. Moments are measured in winning chances, so this never becomes a lesson.
+
+
 ## Where each point lives in the code
 
 | Point | Where |

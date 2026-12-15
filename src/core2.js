@@ -618,7 +618,7 @@ function annotateLine(fen, pv, max) {
       if (it) {
         const z = C.zIntent ? C.zIntent(it.x) : it.x, top = Object.entries(z).sort((a, b) => b[1] - a[1])[0], k = top && top[1] > 0.8 ? top[0] : null;
         const dev = (m.piece === 'n' || m.piece === 'b') && (m.from[1] === '1' || m.from[1] === '8');
-        if (k === 'attack') note = m.piece === 'p' ? 'pushing toward the king' : 'bringing the ' + NAME[m.piece] + ' toward the king';
+        if (k === 'attack') note = m.piece === 'p' ? 'pushing toward the king' : m.piece === 'k' ? 'bringing the king forward' : 'bringing the ' + NAME[m.piece] + ' toward the king';
         else if (k === 'safety' && m.piece === 'k') note = 'tucking the king away';
         else if (k === 'simplify' && m.piece === 'q' && it.x.simplify >= 0.6) note = 'offering a queen trade';
         else if (dev) note = 'developing the ' + NAME[m.piece];
