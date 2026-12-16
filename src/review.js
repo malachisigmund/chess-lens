@@ -121,7 +121,7 @@ const bestOf = m => REVIEW.best[m.i] || m.best;
 async function momentCompare(m) {
   if (REVIEW.cmp[m.i]) return REVIEW.cmp[m.i];
   const [a, b] = [await afterMove(m.fen, m.uci), await afterMove(m.fen, await styleBest(m))];
-  const cmp = a && b ? C.compareMoves(m.fen, a, b) : null;
+  const cmp = a && b ? await C.compareMovesAsync(m.fen, a, b, Engine) : null;
   if (cmp) await feared(m.fen, cmp);
   REVIEW.cmp[m.i] = cmp; return cmp;
 }
@@ -297,9 +297,11 @@ function reviewTalk(text) {
   const facts = [g.meta.training ? 'You are going through the training game they just played against you, which ' + (g.meta.resigned ? 'they resigned at move ' + g.meta.endMove : g.meta.result === 'win' ? 'they won' : g.meta.result === 'draw' ? 'was drawn' : 'they lost') + '. You were their opponent in it.' : 'You are going through their game vs ' + (g.meta.oppName || '?') + ' (' + g.meta.result + ') together.'];
   const end = resignNote(g); if (end) facts.push('How it ended: ' + end.text);
   const sl = styleLine(g); if (sl) facts.push('Their style in this game: ' + sl);
-  if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. The card they have just read: ' + card.rows.map(r => r.h + ': ' + r.p).join(' | ') + '. You asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
+  // the chess of the moment travels as verified points (claims below), not as card text to re-read
+  if (cmp) { const card = C.lessonCard(cmp, reviewLens(), REVIEW.intent); facts.push('The moment: move ' + m.fullmove + ', they played ' + m.san + '; better was ' + cmp.better.san + '. They have just read the lesson card on it, and you asked them: "' + card.close + '"'); if (REVIEW.said) facts.push('What they said they were going for: "' + REVIEW.said + '"'); }
   else facts.push('Habits from this game: ' + [...new Set(REVIEW.habits)].join(' | '));
-  COACH.context = { kind: 'walk', facts, show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: bestOf(m), c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, bestOf(m)) + ' (green).' } : null };
+  const habit = cmp ? (C.lessonCard(cmp, reviewLens(), REVIEW.intent) || {}).habit : null;
+  COACH.context = { kind: 'walk', facts, habit, claims: cmp && cmp.u ? C.voiced(cmp.u) : [], show: m ? { fen: m.fen, orient: g.meta.userColor, arrows: [{ u: m.uci, c: '#c8372d' }, { u: bestOf(m), c: '#3a8a3a' }], caption: 'Move ' + m.fullmove + ': ' + m.san + ' (red), ' + C.sanOf(m.fen, bestOf(m)) + ' (green).' } : null };
   REVIEW.on = false; renderCoach();
   coachSay(text || (m ? 'About move ' + m.fullmove + ' (' + m.san + ')…' : 'Can we talk about that game?'));
 }
@@ -318,4 +320,4 @@ function reviewEntryHTML(c) {
 }
 function wireReviewEntry() { const b = $('#rvGo'); if (b) b.onclick = () => reviewStart($('#rvGame').value); }
 // ?debug in the address exposes internals for testing and speed checks
-if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText, PLAY, policyFor, openLesson, setLayerManual, playStart, lessonMood: m => { LESSON_MOOD = m; }, lesson: () => OVSTATE };
+if (/[?&]debug\b/.test(location.search)) window.CL = { STORE, Engine, DB, coachSystem, analystBrief, briefText, theCoach, coachSay, reviewMoment, replyCheck, COACH, ensureReport, coachState, REVIEW, reviewStart, reviewTry, intentFromText, PLAY, policyFor, openLesson, setLayerManual, playStart, lessonMood: m => { LESSON_MOOD = m; }, lesson: () => OVSTATE };

@@ -64,7 +64,7 @@ function squareWord(ch, s) {
   return '';
 }
 const sideWord = (who, me) => who === me ? 'you' : 'they';
-const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+const cap = s => !s || /^[a-h](x[a-h])?[1-8]/.test(s) ? s : s.charAt(0).toUpperCase() + s.slice(1); // never capitalise a move: "d5", not "D5"
 const lc = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : s;
 
 /* ---- one line, told as a story ----
@@ -301,6 +301,15 @@ function stateWords(cp) {
 
 /* ---- habits, worded two ways: for players who go by feel (pattern) and for players who calculate (line) ---- */
 const HABITS = {
+  pin: { pattern: 'Before you leave a piece on a line with your king or queen, look down that line for their bishops, rooks and queen.', line: 'Add pins to your blunder check: for every line through your king or queen, who stands on it?' },
+  skewer: { pattern: 'Keep your king and queen off lines that end in another of your pieces.', line: 'Before moving a big piece onto a line, check what stands behind it and who can reach that line.' },
+  trapped: { pattern: 'Before you send a piece forward, make sure it has a way back.', line: 'For a piece going deep, count its safe retreats after their best reply.' },
+  'missed-tactic': { pattern: 'Look at their loose pieces and lined-up pieces before your quiet plan.', line: 'Every move, list your checks, captures and threats first, and play each forward two moves.' },
+  'missed-mate': { pattern: 'Every move, look at your checks first: one of them may end the game.', line: 'Every move, calculate your checks to the end before anything else.' },
+  prepares: { pattern: 'Think of the move you want next, then make it possible.', line: 'Find your ideal next move, then the move that prepares it.' },
+  principle: { pattern: 'When nothing tactical is going on, ask what each move does for your pieces and pawns in the long run.', line: 'When no tactic decides, compare the positions both moves leave.' },
+  'principle-mine': { pattern: 'When nothing tactical is going on, ask what each move does for your pieces and pawns in the long run.', line: 'When no tactic decides, compare the positions both moves leave.' },
+  plan: { pattern: 'When no tactic decides, pick the plan, then the move.', line: 'Play the engine\'s line through on a board and say what each of your moves is for.' },
   clearance: { pattern: 'When a long-range piece of yours is blocked by your own piece, look for a move of the blocker that comes with a threat.', line: 'Add "what does this move uncover?" to your candidate check.' },
   flexible: { pattern: 'In the opening, play the move you are sure of first, and keep the choices you are not sure of for later.', line: 'In the opening, put off the decision you have most options for.' },
   retreat: { pattern: 'Before pulling a piece back, check it is really attacked. If it is not, use the move to bring another piece in.', line: 'Before a retreat, calculate what they actually threaten against that piece; if nothing, spend the move on a piece that is not playing yet.' },
@@ -322,6 +331,37 @@ const HABITS = {
 };
 function habitFor(kind, think) { const h = HABITS[kind] || HABITS.loss; return h[think === 'line' ? 'line' : 'pattern']; }
 
+/* ---- verified claims as lesson entries ----
+   Each claim from the reasoner becomes one entry the lesson card can show. The entry's kind picks the habit and
+   the cue (what to notice next time); its text is the claim itself, which has been checked on the board. */
+const PROBLEM_KINDS = ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position', 'retreat', 'pin', 'skewer', 'trapped', 'principle-mine'];
+const ANSWER_KINDS = ['fix', 'missed-capture', 'missed-tactic', 'missed-mate', 'tempo', 'check-answer', 'king', 'threat', 'clearance', 'flexible', 'principle', 'prepares'];
+function mechFromClaims(u) {
+  // most decisive first, the same order the reasoner uses to pick its key point
+  const ORDER = ['allows-mate', 'mate-available', 'refutation', 'wins', 'ignored', 'cause', 'stops', 'meets-threat', 'principle', 'prepares', 'threat', 'position', 'plan'];
+  const out = [], cs = C.voiced(u).slice().sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+  const cause = cs.find(c => c.kind === 'cause' || c.kind === 'ignored');
+  const strip = t => t.replace(/\.\s*$/, '');
+  for (const c of cs) {
+    if (c.kind === 'takes' || c.kind === 'cause' || c.kind === 'ignored' && c !== cause) continue;
+    let kind = null;
+    if (c.kind === 'allows-mate') kind = 'mate';
+    else if (c.kind === 'refutation') kind = (cause && cause.habit) || c.habit || 'loss';
+    else if (c.kind === 'ignored') kind = 'ignored';
+    else if (c.kind === 'mate-available') kind = 'missed-mate';
+    else if (c.kind === 'wins') kind = c.habit;
+    else if (c.kind === 'stops' || c.kind === 'meets-threat') kind = 'fix';
+    else if (c.kind === 'prepares') kind = 'prepares';
+    else if (c.kind === 'threat' && c.about === 'better') kind = 'threat';
+    else if (c.kind === 'principle') kind = c.about === 'mine' ? 'principle-mine' : 'principle';
+    else if (c.kind === 'position') kind = c.about === 'mine' ? 'position' : 'principle';
+    else if (c.kind === 'plan') kind = 'plan';
+    if (!kind) continue;
+    const text = strip(c.say) + (c.kind === 'refutation' && cause ? '. ' + strip(cause.say) : '');
+    out.push({ kind, text, claim: c.id, teach: c.teach, card: c.card, src: c.src, motif: c.motif, honest: c.honest });
+  }
+  return out;
+}
 /* ---- compareMoves ----
    mine/better: { uci, pv (engine continuation after the move), cp (mover POV after the move), mate (mover POV) } */
 function compareMoves(fen, mine, better, opts) {
@@ -337,13 +377,19 @@ function compareMoves(fen, mine, better, opts) {
   A.text = storyText(A.story); B.text = storyText(B.story);
   // a material gain that is less than the better move wins: say 'only', so the reader sees why it still cost
   if (A.story && B.story && A.story.net > 0 && B.story.net > A.story.net) A.text = A.text.replace('you come out ' + matSay(A.story.net) + ' up', 'you come out only ' + matSay(A.story.net) + ' up');
-  const mech = mechanism(fen, A, B);
-  const problem = mech.find(m => ['mate', 'guarded', 'opened', 'discovered', 'fork', 'ignored', 'hanging', 'loss', 'later', 'position', 'retreat'].includes(m.kind));
-  const answer = mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king', 'threat', 'clearance', 'flexible'].includes(m.kind));
+  // the reasons come from the reasoner (src/reason.js): played out, tested against the better move, and checked
+  // for their cause. The old label reader is kept only for the in-check lesson (three ways out of check).
+  const u = opts.u || (C.understand ? C.understand(fen, mine, better) : null);
+  const mech = u ? mechFromClaims(u).concat(mechanism(fen, A, B).filter(m => m.kind === 'check-answer')) : mechanism(fen, A, B);
+  const problem = mech.find(m => PROBLEM_KINDS.includes(m.kind));
+  const answer = mech.find(m => ANSWER_KINDS.includes(m.kind));
   const cpA = A.cp != null ? A.cp : 0, cpB = B.cp != null ? B.cp : 0;
   const gap = { words: gapWords(cpA, cpB), pawns: Math.round((cpB - cpA) / 10) / 10, after: { mine: stateWords(cpA), better: stateWords(cpB) } };
   // in check, the three ways out is the lesson about how to think, so it joins the reason whenever it applies
   const how = mech.find(m => m.kind === 'check-answer' && m !== answer);
+  // with verified claims, the old line stories (which count material at an arbitrary depth) would only contradict them
+  if (u && C.voiced(u).some(c => c.about === 'mine' && c.kind !== 'takes')) A.text = '';
+  if (u && C.voiced(u).some(c => c.about === 'better')) B.text = '';
   const why = [problem, answer, how].filter(Boolean).map(m => cap(m.text) + '.').join(' ');
   // a free capture you missed is the main lesson even when your move also had a flaw: take first
   const keyKind = answer && answer.kind === 'missed-capture' ? 'missed-capture' : (problem && problem.kind) || (answer && answer.kind) || 'loss';
@@ -357,10 +403,18 @@ function compareMoves(fen, mine, better, opts) {
   if (answer && answer.kind === 'missed-capture') { T.verdict = 'tactic'; T.say = 'This was a moment for a tactic, and a simple one: ' + B.san + ' takes what is there.' + (T.danger.length ? ' Their threat was real (' + T.danger[0] + '), but taking first is stronger.' : ''); }
   else if (problem && T.verdict !== 'careful' && ['mate', 'opened', 'discovered', 'fork', 'hanging', 'guarded', 'ignored'].includes(problem.kind)) { T.verdict = 'careful'; T.say = 'Before playing, their reply was the thing to find: ' + problem.text + '.'; }
   const kinds = mech.map(m => m.kind);
-  const hb = t => [habitFor(t === 'line' && kinds.includes('check-answer') ? 'check-answer' : keyKind, t)].concat(second ? [habitFor(second, t)] : []).join(' And: ' );
-  return { fen, side: me, mine: A, better: B, mech, kinds, key: keyKind, why, gap, triggers: T, habit: { pattern: hb('pattern'), line: hb('line') } };
+  const card = mech.find(m => m.kind === 'principle' && m.teach);
+  const hb = t => card && keyKind === 'principle' ? card.teach[t] : [habitFor(t === 'line' && kinds.includes('check-answer') ? 'check-answer' : keyKind, t)].concat(second ? [habitFor(second, t)] : []).join(' And: ' );
+  return { fen, side: me, mine: A, better: B, mech, kinds, key: keyKind, why, gap, triggers: T, habit: { pattern: hb('pattern'), line: hb('line') }, u };
 }
 
+// the same, with the engine experiments run first (does their trick still work after the better move?), so claims
+// that only the engine can settle are confirmed or dropped before anything is said
+async function compareMovesAsync(fen, mine, better, engine, opts) {
+  opts = Object.assign({}, opts || {});
+  if (C.understand) { const u = C.understand(fen, mine, better); if (u && engine && C.confirm) { try { await C.confirm(u, engine); } catch (e) { } } opts.u = u; }
+  return compareMoves(fen, mine, better, opts);
+}
 /* ---- what a capture really wins: the capture, then the best recaptures for both sides (each side may stop
    capturing when that suits it). Catches captures that also uncover an attack, like ...Nxc3 opening a bishop. ---- */
 function qs(ch, depth) {
@@ -397,11 +451,13 @@ function scan(fen) {
   // (as if you passed: what would they win? Not when you are in check: then answering the check comes first)
   const t = ch.inCheck() ? null : load(withTurn(fen, op));
   const their = t ? t.moves({ verbose: true }) : [];
-  const theirCaps = t ? captureGains(withTurn(fen, op)) : [];
+  // what they could win, with the exchanges played out the same way the reasoner plays them (one measure, one number)
+  const asCaps = T => T ? T.mates.map(x => ({ san: x.san, piece: x.m.piece, captured: x.m.captured, at: x.m.to, gain: 100 })).concat(T.wins.map(x => ({ san: x.san, piece: x.m.piece, captured: x.m.captured, at: x.m.to, gain: x.g }))) : [];
+  const theirCaps = t ? (C.threats ? asCaps(C.threats(fen, op)) : captureGains(withTurn(fen, op))) : [];
   const theirChecks = their.filter(m => /\+|#/.test(m.san)).map(m => m.san);
   const theirMates = their.filter(m => /#/.test(m.san)).map(m => m.san);
   const mine = ch.moves({ verbose: true });
-  const myCaps = captureGains(fen);
+  const myCaps = C.threats && !ch.inCheck() ? asCaps(C.threats(fen, me)) : captureGains(fen);
   const myChecks = mine.filter(m => /\+|#/.test(m.san)).map(m => m.san);
   const looseMine = F[me].loose.map(s => ({ s, type: ch.get(s).type })), looseHis = F[op].loose.map(s => ({ s, type: ch.get(s).type }));
   const kingMe = kingWords(F, me), kingHim = kingWords(F, op);
@@ -677,7 +733,7 @@ function lensFor(P, coach) {
   const ax = (P && P.ax) || [0, 0, 0, 0], L = (coach && coach.lesson) || {};
   return { layer: P && P.id, think: ax[2] > 0 ? 'pattern' : 'line', lead: ax[0] > 0 ? 'king' : 'squares', tone: ax[1] > 0 ? 'warm' : 'steady', reveal: L.reveal || (ax[3] > 0 ? 'show' : 'try'), ask: L.ask || 'What were you going for here?', tryPrompt: L.tryPrompt || 'Your turn: find a better move than {mine}.', close: L.close || 'Any questions about this moment?', name: coach && coach.name };
 }
-const FAMILY = { clearance: 'chance', flexible: 'develop', retreat: 'time', threat: 'order', later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
+const FAMILY = { pin: 'danger', skewer: 'danger', trapped: 'danger', 'principle-mine': 'position', 'missed-tactic': 'chance', 'missed-mate': 'chance', prepares: 'order', principle: 'position', plan: 'position', promotion: 'danger', clearance: 'chance', flexible: 'develop', retreat: 'time', threat: 'order', later: 'danger', position: 'position', ignored: 'danger', mate: 'danger', guarded: 'danger', opened: 'danger', discovered: 'danger', fork: 'danger', hanging: 'danger', loss: 'danger', 'missed-capture': 'chance', fix: 'danger', tempo: 'order', 'check-answer': 'check', king: 'king' };
 const MEANING = {
   time: { king: 'In the opening, time is the advantage: a move spent going backwards is a move they spend bringing pieces out.', squares: 'A central piece that nothing attacks is usually best left where it is.' },
   danger: { king: 'In sharp positions the first blow usually decides, and here they had it ready.', squares: 'One piece stopped doing its job, and everything around it came apart.' },
@@ -687,6 +743,15 @@ const MEANING = {
   king: { king: 'An exposed king is what attackers dream of, and here it was yours.', squares: 'King safety is about structure: the pawns and pieces around the king are its walls.' }
 };
 const CUE = {
+  pin: { pattern: 'Their bishops, rooks and queen lined up with one of your pieces and something bigger behind it.', line: 'For each of your pieces on a line with your king or queen, check which of their pieces looks down that line.' },
+  skewer: { pattern: 'Your king or queen on the same line as another of your pieces, with their long-range piece able to reach that line.', line: 'Before moving a big piece onto a line, check what stands behind it.' },
+  trapped: { pattern: 'A piece of yours deep in their half with few squares to go back to.', line: 'For a piece far forward, count its safe retreats after their best reply.' },
+  'missed-tactic': { pattern: 'Their pieces that are loose, lined up, or a knight-jump apart: that is where tactics live.', line: 'List your checks, captures and threats, and play each one forward two moves.' },
+  'missed-mate': { pattern: 'Every check you have, especially near their king.', line: 'Every check you have, to the end, before anything else.' },
+  prepares: { pattern: 'The move you would like to play next, and what stops it right now.', line: 'Pick the move you want, then find the move that makes it possible.' },
+  principle: { pattern: 'What the move does for your pieces, pawns and king in the long run.', line: 'Compare the positions both moves leave, piece by piece.' },
+  'principle-mine': { pattern: 'What the move does for your pieces, pawns and king in the long run.', line: 'Compare the positions both moves leave, piece by piece.' },
+  plan: { pattern: 'Where each piece wants to go in the next few moves.', line: 'Play the engine\'s line through on a board and say what each of your moves is for.' },
   clearance: { pattern: 'One of your own pieces standing in front of your bishop, rook or queen: moving it, best with a threat, opens the line.', line: 'For each candidate, look at what it uncovers behind it, not only where it goes.' },
   flexible: { pattern: 'Which of your pieces has one obvious square? Develop that one first.', line: 'Count the squares each undeveloped piece could use: commit the one with the fewest.' },
   retreat: { pattern: 'Is the piece you want to move really attacked? If not, which other piece could use the move?', line: 'Before a retreat, list their threats against the piece. No threat: look for a move that improves another piece.' },
@@ -733,8 +798,9 @@ function objection(fen, line) {
 function lessonCard(cmp, lens, intentKey, said) {
   if (!cmp) return null;
   lens = lens || { think: 'pattern', lead: 'squares', tone: 'steady' };
-  const problem = cmp.mech.find(m => FAMILY[m.kind] === 'danger' && m.kind !== 'fix' || m.kind === 'later' || m.kind === 'position' || m.kind === 'retreat');
-  const answer = cmp.mech.find(m => ['fix', 'missed-capture', 'tempo', 'check-answer', 'king', 'threat', 'clearance', 'flexible'].includes(m.kind));
+  const problem = cmp.mech.find(m => PROBLEM_KINDS.includes(m.kind));
+  const answer = cmp.mech.find(m => ANSWER_KINDS.includes(m.kind));
+  const plan = cmp.mech.find(m => m.kind === 'plan');
   const how = cmp.mech.find(m => m.kind === 'check-answer' && m !== answer);
   const known = !!(problem || answer);
   const fam = FAMILY[cmp.key] || (cmp.key === 'later' ? 'danger' : null);
@@ -754,7 +820,11 @@ function lessonCard(cmp, lens, intentKey, said) {
   const tag = lens.layer ? styleTag(cmp.fen, cmp.mine.uci, cmp.better.uci, lens.layer, lossWp) : null;
   if (tag && tag.kind === 'overreach') rows.push({ h: 'Your style', p: 'This was your kind of move, ' + VALUE[tag.value] + ', and that instinct is yours to keep. Here it did not hold; the habit below is how you make it work.' });
   if (tag && tag.kind === 'missed-own') rows.push({ h: 'Your style', p: 'This position was asking for your kind of move: ' + cmp.better.san + ', ' + VALUE[tag.value] + '. That is how your style wins games.' });
-  if (!known) rows.push({ h: 'Honestly', p: 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
+  if (!known) rows.push({ h: 'Honestly', p: plan ? cap(plan.text) + '. Play both lines out on the board and see which position you would rather have.' : 'This one is subtle: no piece is lost and no trick decides it, the engine just rates the position after ' + cmp.better.san + ' higher. Play both lines out on the board and see which position you would rather have.' });
+  else if (plan && plan.honest && !answer) rows.push({ h: 'The rest', p: cap(plan.text) + '.' });
+  // where a principle carries the reason, say where it comes from
+  const card = cmp.mech.find(m => (m.kind === 'principle' || m.kind === 'principle-mine') && m.src);
+  if (card && card.src.quote) rows.push({ h: 'The principle', p: '"' + card.src.quote + '" (' + card.src.title + ')' });
   if (cmp.gap.pawns >= 0.8) rows.push({ h: 'Why so much', p: 'The difference is ' + cmp.gap.words + ': ' + (cmp.gap.after.mine === cmp.gap.after.better ? 'you stay ' + cmp.gap.after.mine : 'from ' + cmp.gap.after.better + ' to ' + cmp.gap.after.mine) + '.' + (known && fam && MEANING[fam] && cmp.key !== 'position' && (fam !== 'danger' || cmp.mine.mateAgainst || (cmp.mine.story && cmp.mine.story.deep.net <= -2)) && (fam !== 'time' || (problem && problem.opening)) ? ' ' + MEANING[fam][lens.lead] : '') });
   if (cmp.triggers && cmp.triggers.say && ['tactic', 'careful', 'simple'].includes(cmp.triggers.verdict) && fam !== 'order') rows.push({ h: 'Tactic or keep it simple?', p: cmp.triggers.say });
   if (known) {
@@ -767,5 +837,5 @@ function lessonCard(cmp, lens, intentKey, said) {
   return { rows, habit, styleTag: tag ? { kind: tag.kind, value: tag.value } : null, family: fam, known, close: lens.close, ask: lens.ask, tryPrompt: (lens.tryPrompt || '').replace('{mine}', cmp.mine.san), reveal: lens.reveal };
 }
 
-Object.assign(C, { objection, STYLE_Q, VALUE, CURE, styleValues, styleFit, cureFor, styleTag, styleMarkers, lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
+Object.assign(C, { compareMovesAsync, mechFromClaims, objection, STYLE_Q, VALUE, CURE, styleValues, styleFit, cureFor, styleTag, styleMarkers, lensFor, lessonCard, lineStory, compareMoves, scan, scanText, triggers, intentChoices, judgeIntent, INTENTS, GLOSSARY, findTerm, explainTerm, habitFor, gapWords, stateWords, attacksFrom });
 })(typeof window !== 'undefined' ? window : globalThis);

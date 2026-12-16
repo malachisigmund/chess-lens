@@ -20,6 +20,13 @@ const COACH_MODELS = [
   { id: 'Qwen3-8B', label: 'Extra large (Qwen3 8B), about 4.6 GB, for desktops with a strong graphics card', gb: 5.7, qwen: true }
 ];
 const COACH = { engine: null, model: null, status: 'asleep', busy: false, msg: '' };
+// Frame mode: models garble chess they are handed. Measured with the same weights as the app's builds, on 20 real
+// mistakes, every model tested (Qwen2.5 0.5B, Llama 3.2 1B, Qwen3 1.7B and 4B) turned some verified points into
+// wrong ones in plain words the reply check cannot see: whose move it was, a winning line called "not a good way to
+// end a fight", a "g-file" threat that does not exist. So the model writes only the coach's opening words and the app
+// says the checked points itself, word for word. `coachFree` (localStorage) lets a model put the points in its own
+// words instead, with the reply check behind it; see README.
+const framed = B => COACH.model && !LS.get('coachFree', false) && B.claims && B.claims.length && ['review', 'idea', 'compare', 'walk', 'teach', 'general'].includes(B.intent);
 // WebLLM only says "Object has already been disposed" after the graphics device is lost; record the browser's
 // own reason, for the crash details.
 try {
@@ -140,8 +147,8 @@ function coachBadge() { const a = document.querySelector('nav.tabs a[data-v="coa
 function replyPlan(intent, P) {
   const hot = P && (P.tilt >= 0.5 || P.streak <= -3);
   if (intent === 'feelings' || hot) return ['Acknowledge how they feel in one sentence, in your own manner.', 'Give one small, fixable thing for the next game.', 'Ask one question about how they are.'];
-  if (intent === 'idea') return ['Answer the move they suggested: the engine verdict with its numbers, and whether their reasoning holds.', 'Walk through the likely continuation, saying what the key moves are for.', 'Ask one question that makes them look at the position again.'];
-  if (intent === 'review') return ['Ask what they were thinking at that moment, or if they already said, respond to it.', 'Name the mistake with the numbers from the note, and walk through the better line saying what each move is for.', 'Give the principle to remember, then ask whether it makes sense or if they have questions about it.'];
+  if (intent === 'idea') return ['Give the verdict on their move, with its numbers from the note.', 'Explain it with the verified points only: what their move runs into or does well, and what the better move does.', 'If their message gave a reason, say whether a verified point backs it or contradicts it; if no point covers it, say you cannot confirm it from here.', 'Ask one question that sends them back to the board.'];
+  if (intent === 'review') return ['If they already said what they were thinking, answer that; otherwise ask what they were thinking.', 'Explain the mistake with the verified points, in your own words, with the numbers from the note.', 'Give the habit from the note as something to try, then ask whether it makes sense.'];
   if (intent === 'plan') return ['Name the one focus area from the note, and why it matters for how they play.', 'Suggest one concrete exercise for it, as a suggestion, not an order.', 'Ask if that sounds right to them, then end with a line starting HOMEWORK: describing that exercise.'];
   if (intent === 'term') return ['Explain the word in your own voice, in one or two sentences, with a picture a player would recognise (the card has the plain definition, do not repeat it).', 'Offer to show it in one of their games.'];
   if (intent === 'scan') return ['Answer their question directly, yes or no first, from what the card shows.', 'One sentence on what to keep an eye on.'];
@@ -150,11 +157,11 @@ function replyPlan(intent, P) {
   if (intent === 'greet') return ['Greet them in your own voice, in one or two sentences.', 'Ask what they want to work on today.'];
   if (intent === 'teach-card') return ['Why this idea matters for them, in your own voice (one or two sentences, no question).'];
   if (intent === 'review-card') return ['If they already said what they were thinking, answer that; otherwise ask what they were thinking at that moment (one sentence).', 'The one principle behind the better line on the card, in plain words, without listing its moves (one sentence).'];
-  if (intent === 'teach') return ['Explain the idea in plain words, as you would at the board.', 'Walk through their example on the board: say what each move of the annotated line does and why it works.', 'Give the habit as something to try, not an order.', 'Ask one question about the position on the board.'];
+  if (intent === 'teach') return ['Explain the idea in plain words, as you would at the board.', 'Use their example only through the verified points: do not add moves of your own.', 'Give the habit as something to try, not an order.', 'Ask one question about the position on the board.'];
   if (intent === 'openings') return ['Say what the opening numbers in the note show.', 'Give one specific suggestion.', 'Ask one question about what they enjoy playing.'];
   if (intent === 'thought') return ['Bring the topic up yourself, unprompted, as if it has been on your mind.', 'Follow the directions; have an opinion.', 'End with one question to them.'];
   if (intent === 'checkin') return ['Open the conversation yourself: say what you noticed (from the note).', 'Follow the directions.', 'Ask one question.'];
-  return ['Answer what they asked, using only the player file and this note, with the reason behind it.', 'Add one push in your own style.', 'Check they followed, and ask if they have any other questions about chess.'];
+  return ['Answer what they asked, using only the player file and this note. If the note does not cover it, say so and say what you could look at instead.', 'Add one push in your own style.', 'Check they followed, and ask if they have any other questions about chess.'];
 }
 
 /* ---- device check and model choice ---- */
@@ -499,12 +506,24 @@ async function moveIdea(text, s) {
     const best = (await within(Engine.analyse(fen, { depth: 12, multipv: 1 }), 25000)).lines[0];
     const bestU = best && best.pv && best.pv[0], wpBest = best ? C.winPct(best.cp, best.mate) : 50;
     const out = { fen, side, san: mv.san, u, bestU, bestSan: bestU ? C.sanOf(fen, bestU) : null, wpBest, same: u === bestU, bestLine: best ? C.annotateLine(fen, best.pv, 5) : '' };
-    if (out.same) { out.wpMove = wpBest; out.line = out.bestLine; return out; }
+    if (out.same) {
+      out.wpMove = wpBest; out.line = out.bestLine;
+      // what their move achieves, played out: a win of material or mate, or the threat it makes
+      try { const W = C.whyWins(fen, best.pv, fen.split(' ')[1]); if (W && W.kind !== 'none' && W.kind !== 'line') out.claims = [{ id: 'c1', kind: 'wins', about: 'better', say: C.winSay(W, fen.split(' ')[1]) }]; } catch (e) { }
+      return out;
+    }
     const ch = C.load(fen); ch.move(mv.san); const after = ch.fen(), term = C.terminalOf(ch);
     if (term) { out.wpMove = term === 'mate' ? 100 : 50; out.line = ''; return out; }
     const r = (await within(Engine.analyse(after, { depth: 11, multipv: 1 }), 25000)).lines[0];
     out.wpMove = r ? 100 - C.winPct(r.cp, r.mate) : 50;
     out.line = C.annotateLine(fen, [u].concat(r && r.pv ? r.pv : []), 6);
+    // why: their move against the engine's, played out and tested (src/reason.js)
+    try {
+      const mine = { uci: u, pv: r && r.pv ? r.pv : [], cp: r ? (r.mate != null ? (r.mate > 0 ? -10000 : 10000) : -r.cp) : 0, mate: r && r.mate != null ? -r.mate : null };
+      const bestX = { uci: bestU, pv: best.pv.slice(1), cp: best.mate != null ? (best.mate > 0 ? 10000 : -10000) : best.cp, mate: best.mate };
+      const und = C.understand(fen, mine, bestX); await C.confirm(und, { analyse: (f, o) => within(Engine.analyse(f, o), 20000) });
+      out.u = und; out.claims = C.voiced(und);
+    } catch (e) { }
     return out;
   } catch (e) { return { fen, side, san: mv.san, u, err: String(e.message || e) }; }
 }
@@ -522,8 +541,8 @@ function ideaFacts(I) {
   if (I.err) return { facts: ['The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). The engine could not check it just now.'], dirs: ['Respond to their idea, ' + I.san + ', and their reasoning. You have no engine verdict on it, so do not claim one: say what you would look at, and suggest they check it on the board.'] };
   const gap = I.wpBest - I.wpMove, verdict = ideaVerdict(I);
   return {
-    facts: [(I.recalled ? 'They asked you to look again at what they wrote earlier: "' + I.recalled.slice(0, 400) + '". ' : '') + 'The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). Stockfish check on this device: after ' + I.san + ' their winning chances are ' + Math.round(I.wpMove) + '%' + (I.same ? '' : '; the engine\'s top choice ' + I.bestSan + ' keeps ' + Math.round(I.wpBest) + '%') + '. Verdict: ' + verdict + '.' + (I.line ? ' Likely continuation after ' + I.san + ', annotated: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' The engine\'s line instead: ' + I.bestLine + '.' : '')],
-    dirs: ['Respond to their idea, ' + I.san + ', first and specifically: give the verdict with its numbers, and say whether the reasoning in their message holds up on the board. If the continuation refutes it, show the refuting move and what it is for. Do not set homework in this reply.']
+    facts: [(I.recalled ? 'They asked you to look again at what they wrote earlier: "' + I.recalled.slice(0, 400) + '". ' : '') + 'The player suggests ' + I.san + ' in the position on the board (' + I.side + ' to move). Stockfish check on this device: after ' + I.san + ' their winning chances are ' + Math.round(I.wpMove) + '%' + (I.same ? '' : '; ' + I.bestSan + ' keeps ' + Math.round(I.wpBest) + '%') + '. Verdict: ' + verdict + '.'],
+    dirs: ['Respond to their idea, ' + I.san + ', first and specifically: the verdict with its numbers, then why, from the verified points. Do not set homework in this reply.']
   };
 }
 
@@ -541,7 +560,7 @@ function analystBrief(text) {
   fp('Games analysed: ' + A.n + (A.avgRating ? ', average rating ' + Math.round(A.avgRating) : '') + '. Accuracy ' + (M.you.acc != null ? M.you.acc.toFixed(1) : '–') + ' vs peers ' + (M.peers.acc != null ? M.peers.acc.toFixed(1) : '–') + ' (peers = their opponents in the same games).');
   const PR = s.player;
   if (PR) {
-    fp('Analyst read (0-1): confidence ' + PR.confidence.toFixed(2) + ', tilt ' + PR.tilt.toFixed(2) + ', fatigue ' + PR.fatigue.toFixed(2) + ', momentum ' + PR.momentum.toFixed(2) + (PR.streak ? ', current streak ' + (PR.streak > 0 ? PR.streak + ' wins' : -PR.streak + ' losses') : '') + (PR.followThrough != null ? ', homework done ' + Math.round(PR.followThrough * 100) + '%' : '') + '.');
+    if (PR.streak) fp('Current streak: ' + (PR.streak > 0 ? PR.streak + ' wins' : -PR.streak + ' losses') + '.');
     if (PR.tilt >= 0.5) d('Their tilt reading is high: be steady and kind, keep it short, no long lists of problems.');
     else if (PR.confidence >= 0.7 && PR.momentum > 0.2) d('They are on a high: you can push harder than usual.');
     if (PR.fatigue >= 0.6) d('They look tired (long or late sessions): suggest a break before more chess.');
@@ -555,7 +574,7 @@ function analystBrief(text) {
   if (R.SW.weaknesses.length) fp('Weaknesses: ' + R.SW.weaknesses.slice(0, 3).map(x => x.label + ' (' + fmtSkill(x, x.you) + ' vs ' + fmtSkill(x, x.peer) + ')').join('; ') + '.');
   // what their style values, and how it is going by its own measure (moves of their kind that held, and that went too far)
   try { const tcx = theCoach(), vals = tcx && tcx.L ? C.styleValues(tcx.L.id).slice(0, 2).map(d => C.VALUE[d]) : [], t = styleTrend(null); if (vals.length) fp('Their style values ' + vals.join(' and ') + (t ? '. Over their last ' + t.n + ' games: about ' + t.sound.toFixed(1) + ' moves a game of their kind that held up, ' + t.over.toFixed(1) + ' that went too far' : '') + '.'); } catch (e) { }
-  if (R.CA && R.CA.list.length) fp('Why their mistakes happen (vs peers): ' + R.CA.list.slice(0, 3).map(x => x.title + ': ' + x.ev).join(' | '));
+  if (R.CA && R.CA.list.length && /what should i|work on|improve|plan|train|study|why do i|keep (?:losing|making)/.test(t)) f('Why their mistakes happen (vs peers): ' + R.CA.list.slice(0, 3).map(x => x.title + ': ' + x.ev).join(' | '));
   // recent form
   const recent = R.list.slice().sort((a, b) => (b.meta.endTime || 0) - (a.meta.endTime || 0));
   const last5 = recent.slice(0, 5).map(r => r.meta.result);
@@ -589,11 +608,8 @@ function analystBrief(text) {
     const g = /lost|loss/.test(t) ? (recent.find(r => r.meta.result === 'loss') || recent[0]) : recent[0];
     const mine = g.recs.filter(r => r.side === g.meta.userColor && !r.forced);
     const worst = mine.slice().sort((a, b) => b.loss - a.loss)[0];
-    f('Game to discuss: ' + g.meta.result + ' vs ' + g.meta.oppName + ' (' + (g.meta.oppRating || '?') + '), ' + dateStr(g.meta.endTime) + '.' + (worst && worst.loss >= 8 ? ' Their biggest mistake: move ' + worst.fullmove + ' ' + worst.san + ' (' + worst.cls + ', winning chances ' + Math.round(worst.wpBefore) + '% → ' + Math.round(worst.wpAfter) + '%); the engine preferred ' + C.sanOf(worst.fen, worst.best) + '.' + (worst.allowed && worst.allowed.length ? ' It allowed: ' + worst.allowed.join(', ') + '.' : '') + (worst.best ? ' The better line, annotated: ' + C.annotateLine(worst.fen, (g.evals && g.evals[worst.i] && g.evals[worst.i].pv) || [worst.best], 5) + '.' : '') : ' No big mistakes in it.'));
-    if (worst && worst.loss >= 8) out.card = { rows: [
-      { h: 'The moment', p: 'Move ' + worst.fullmove + ' vs ' + g.meta.oppName + ': you played ' + worst.san + ' (' + worst.cls + '); your winning chances went from ' + Math.round(worst.wpBefore) + '% to ' + Math.round(worst.wpAfter) + '%.' },
-      { h: 'Better', p: C.annotateLine(worst.fen, (g.evals && g.evals[worst.i] && g.evals[worst.i].pv) || [worst.best], 5) + '.' }
-    ].concat(worst.allowed && worst.allowed.length ? [{ h: 'What it allowed', p: worst.allowed.join(', ') + '.' }] : []) };
+    f('Game to discuss: ' + g.meta.result + ' vs ' + g.meta.oppName + ' (' + (g.meta.oppRating || '?') + '), ' + dateStr(g.meta.endTime) + '.' + (worst && worst.loss >= 8 ? ' Their biggest mistake: move ' + worst.fullmove + ' ' + worst.san + ' (' + worst.cls + ', winning chances ' + Math.round(worst.wpBefore) + '% → ' + Math.round(worst.wpAfter) + '%); better was ' + C.sanOf(worst.fen, worst.best) + '.' : ' No big mistakes in it.'));
+    if (worst && worst.loss >= 8) { out.review = { g, m: worst }; out.card = { rows: [{ h: 'The moment', p: 'Move ' + worst.fullmove + ' vs ' + g.meta.oppName + ': you played ' + worst.san + ' (' + worst.cls + '); your winning chances went from ' + Math.round(worst.wpBefore) + '% to ' + Math.round(worst.wpAfter) + '%.' }] }; }
     if (worst && worst.loss >= 8) { out.show = { fen: worst.fen, orient: g.meta.userColor, arrows: [{ u: worst.uci, c: '#c8372d' }, { u: worst.best, c: '#3a8a3a' }], caption: 'Move ' + worst.fullmove + ': you played ' + worst.san + ' (red); the engine preferred ' + C.sanOf(worst.fen, worst.best) + ' (green).' }; d('A board with this position is shown under your reply. Ask what they were thinking before you explain.'); }
   }
   // (not bare "next" or "plan": "next time I'd play c5" or "my plan was..." are about a position, not a training plan)
@@ -658,8 +674,10 @@ function teachCard(theme, R) {
     if (ex.length) facts.push('In their analysed games this came up ' + ex.length + ' times; they found it ' + ex.filter(x => x.r.opp.found).length + ' times.');
     if (pick) {
       const { g, r } = pick, e = g.evals && g.evals[r.i], best = C.sanOf(r.fen, r.best);
+      let why = '';
+      try { const W = C.whyWins(r.fen, (e && e.pv) || [r.best], r.side); if (W && W.kind !== 'none') { why = C.winSay(W, r.side); facts.push('Verified on the board, about their example: ' + why + '.'); } } catch (x) { }
       const line = C.annotateLine(r.fen, (e && e.pv) || [r.best], 6);
-      rows.push({ h: 'In your game', p: 'vs ' + g.meta.oppName + ' (' + dateStr(g.meta.endTime) + '), move ' + r.fullmove + ': ' + (r.opp.found ? 'you found it with ' + r.san : 'you played ' + r.san + ' and missed it; the move was ' + best) + '. ' + line + '.' + (r.opp.details && r.opp.details.length ? ' ' + r.opp.details.join('; ') + '.' : '') });
+      rows.push({ h: 'In your game', p: 'vs ' + g.meta.oppName + ' (' + dateStr(g.meta.endTime) + '), move ' + r.fullmove + ': ' + (r.opp.found ? 'you found it with ' + r.san : 'you played ' + r.san + ' and missed it; the move was ' + best) + '. ' + (why ? why.charAt(0).toUpperCase() + why.slice(1) + '.' : line + '.') });
       show = { fen: r.fen, orient: g.meta.userColor, arrows: (r.opp.found ? [] : [{ u: r.uci, c: '#c8372d' }]).concat([{ u: r.best, c: '#3a8a3a' }]), caption: theme + ': move ' + r.fullmove + ' vs ' + g.meta.oppName + (r.opp.found ? ', where you found ' + best + '.' : '. You played ' + r.san + ' (red); ' + best + ' (green) was the ' + theme.toLowerCase().split('/')[0] + '.') };
     } else facts.push('No example of it in their analysed games yet, so there is no board this time.');
   }
@@ -674,12 +692,19 @@ function teachCard(theme, R) {
 
 /* ---- the Coach ---- */
 function coachSystem(c, P) {
-  return ['You are ' + c.name + ', ' + c.title + ', a chess coach character inside the Chess Lens app. You are an original character, a blend of two players\' chess: ' + c.born + ' You are not either player and never claim to speak for real people.',
-    'Temperament: ' + c.temper, 'Voice: ' + c.voice, 'How you teach: ' + c.method, 'You keep pushing the player to: ' + c.pushes.join('; ') + '.', 'After a loss you: ' + c.afterLoss, 'You dislike: ' + c.hates,
+  // how this coach thinks at the board: captured from the real decisions of the players behind its style (minds.js)
+  const mind = C.mindOf && P ? C.mindOf(P.id) : null;
+  return ['You are ' + c.name + ', ' + c.title + ', a chess coach character in the Chess Lens app. You are an original character, not a real player, and never speak for real people. ' + c.born,
+    'Your manner: ' + c.temper + ' ' + c.voice,
+    'How you teach: ' + c.method + ' You keep pushing the player to: ' + c.pushes.join('; ') + '.',
+    mind ? 'How you think at the board: ' + mind.say : '',
     'How you judge moves: ' + (c.grading ? c.grading.note : ''),
-    // the short form of COACH-BRIEF.md (what real players think about, ask and need): keep the two in step
-    'What players need from you: they think in plans and feelings, so start from what they were trying to do and say whether that reason was sound. When they ask why a move is better, compare it with theirs and say what each leads to in plain words (a piece up, a king stuck in the middle), and why the gap is that big. Teach judgment they can reuse: when to look for a tactic and when to keep it simple. Name what went well, honestly. Explain any chess word you use. Your personality is welcome only when it carries a real explanation.',
-    'Rules: Everything about the player\'s games, numbers and positions must come from the PLAYER FILE or the Analyst notes. If they do not have it, say so and suggest what to check; never invent moves, evaluations or statistics, and never explain a chess idea you are not given: use the concept and example in the note. Be honest, not flattering: name weaknesses plainly, in your own style. You guide; you do not command: if they skipped homework, never scold, ask what got in the way or offer something that suits them better, it is their choice. Engage: when you give a line of moves, say what each important move is for. Check they followed you and invite their questions. Ask at most one question back. Talk as you would in a lesson, as speech, no headings: when you teach or explain, take a short paragraph or two and use the position and moves from the note; for small talk, a sentence or two. Never repeat the Analyst note word for word. If you set homework, put it on its own last line starting with HOMEWORK:.'].join('\n');
+    'How to answer:',
+    '- The chess you state comes only from the VERIFIED POINTS in the note: they were checked on the board. Say them in your own words and voice. Never add a reason, move, square or number that is not in the note.',
+    '- If no point answers their question, say so plainly, and say what you could check for them instead.',
+    '- Talk to the player as "you"; "their" pieces are the opponent\'s.',
+    '- Start from what they were trying to do, credit what was right, and explain any chess word you use.',
+    '- Speak, do not list: a short paragraph, at most one question back. Homework, if any, goes on its own last line starting HOMEWORK:.'].filter(Boolean).join('\n');
 }
 // The brief is written about the player ("their"); the built-in coach speaks to them ("your").
 function toYou(x) {
@@ -720,8 +745,10 @@ function builtinReply0(c, B, text) {
     const gmSay = B.ans ? (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.gm + ' played ' + B.ans.playedSan + ' here. ') : '';
     const pre = I.recalled ? 'Reading your message again: you suggested ' + I.san + '. ' : '';
     if (I.err) return pre + gmSay + 'I couldn\'t get the engine to check ' + I.san + ' just now (it may be busy with an analysis). Ask me again in a moment, or try it on the board in the Analyse tab.';
-    const head = I.same ? I.san + ' is the engine\'s top choice too, keeping your winning chances at ' + r(I.wpBest) + '%.' : gap <= 3 ? I.san + ' holds up: ' + r(I.wpMove) + '% winning chances, level with the engine\'s top choice ' + I.bestSan + ' (' + r(I.wpBest) + '%).' : gap <= 10 ? I.san + ' is playable, a little behind ' + I.bestSan + ': ' + r(I.wpMove) + '% winning chances against ' + r(I.wpBest) + '%.' : I.san + (gap <= 20 ? ' is a mistake here' : ' doesn\'t work here') + ': your winning chances drop to ' + r(I.wpMove) + '%, where ' + I.bestSan + ' keeps ' + r(I.wpBest) + '%.';
-    return pre + gmSay + head + (I.line ? ' What the engine expects: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' Its line with ' + I.bestSan + ': ' + I.bestLine + '.' : '') + ' Look again: what does your opponent want to do after ' + I.san + '?';
+    const head = ideaHead(I);
+    // the reasons, as checked on the board (src/reason.js); the bare lines only when nothing was verified
+    const why = (B.claims || []).slice(0, 2).map(c => { const t = c.say.replace(/\.\s*$/, ''); return (/^[a-h](x[a-h])?[1-8]/.test(t) ? t : t.charAt(0).toUpperCase() + t.slice(1)) + '.'; }).join(' ');
+    return pre + gmSay + head + (why ? ' ' + why : (I.line ? ' What the engine expects: ' + I.line + '.' : '') + (!I.same && gap > 3 && I.bestLine ? ' Its line with ' + I.bestSan + ': ' + I.bestLine + '.' : '')) + ' Look again: what does your opponent want to do after ' + I.san + '?';
   }
   if (B.ans && B.intent !== 'feelings') return (B.ans.kind === 'same' ? 'That\'s exactly what ' + B.ans.gm + ' played. ' : B.ans.kind === 'alt' ? B.ans.gm + ' played ' + B.ans.playedSan + ', but ' + B.ans.san + ' is about as good. ' : B.ans.gm + ' played ' + B.ans.playedSan + '; the engine rates ' + B.ans.san + ' lower. ') + 'Why did you choose ' + B.ans.san + '?';
   if (B.noBoard) return 'I can\'t see that position, so I can\'t check the move for you yet. Tap "Go over my last loss" and I\'ll put the board up, or tell me: which game and move number was it?';
@@ -774,10 +801,15 @@ function archiveChat(s) {
     if (s.visit !== id) { if (s.chat.length) archiveChat(s); s.visit = id; saveCoach(s); }
   } catch (e) { }
 })();
+// Facts are written about the player ("they played..."), verified points as said to the player ("you", with "they" for
+// the opponent). Small models mix the two up, so in the note the facts name the player outright.
+const aboutPlayer = x => (x || '').replace(/\bThey\b/g, 'The player').replace(/\bthey\b/g, 'the player').replace(/\bTheir\b/g, 'The player\'s').replace(/\btheir\b/g, 'the player\'s').replace(/\bthem\b/g, 'the player').replace(/\bthemself\b/g, 'themself');
 function briefText(B, known) {
-  const facts = known ? B.facts.filter(x => !known.has(x)) : B.facts;
+  const facts = (known ? B.facts.filter(x => !known.has(x)) : B.facts).map(aboutPlayer);
   const card = B.card ? '\nThe app shows the player a card under your reply, with the board (do not repeat it, re-explain it or change its moves):\n' + B.card.rows.map(r => '  ' + r.h + ': ' + (r.p.length > 220 ? r.p.slice(0, 220) + '…' : r.p)).join('\n') : '';
-  return '[Analyst note for this reply, private]' + (facts.length ? '\nFacts:\n- ' + facts.join('\n- ') : '') + card + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (private: follow it in order, one or two sentences per step, but write it as natural speech, with no numbers, lists or bold):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
+  const pts = (B.claims || []).slice(0, 6);
+  const verified = pts.length ? '\nVERIFIED POINTS (checked on the board; the only chess reasons you may state; written as you would say them to the player: "you" is the player, "they" is the opponent):\n' + pts.map((c, i) => '[' + (i + 1) + '] ' + c.say.replace(/\.\s*$/, '') + '.').join('\n') : B.card ? '\nVERIFIED POINTS: only what the card below shows.' : '\nVERIFIED POINTS: none. Do not explain any chess position or move in this reply.';
+  return '[Analyst note for this reply, private]' + verified + (B.habit ? '\nThe habit to give them (as you would say it to the player): ' + B.habit : '') + (facts.length ? '\nFacts about the player:\n- ' + facts.join('\n- ') : '') + card + (B.directions.length ? '\nDirections:\n- ' + B.directions.join('\n- ') : '') + (B.plan ? '\nReply plan (private: follow it in order, one or two sentences per step, but write it as natural speech, with no numbers, lists or bold):\n' + B.plan.map((p, i) => (i + 1) + ') ' + p).join('\n') : '');
 }
 /* ---- the model's memory of this conversation ----
    The model keeps what it has already read (its "KV cache") between replies, but only if the next request starts
@@ -792,7 +824,7 @@ function coachConvo(tc, B, s, opening) {
   const cv = COACH.convo;
   if (cv && cv.key === key) return cv;
   const prof = B.profile || [];
-  const sys = coachSystem(tc.c, tc.L.personality) + (prof.length ? '\n\nPLAYER FILE (from the Analyst, as of the start of this conversation):\n- ' + prof.join('\n- ') : '');
+  const sys = coachSystem(tc.c, tc.L.personality) + (prof.length ? '\n\nPLAYER FILE (from the Analyst, as of the start of this conversation):\n- ' + prof.map(aboutPlayer).join('\n- ') : '');
   // messages already in this conversation (before the one being answered), as plain text
   const prior = s.chat.slice(0, opening ? -1 : -2).filter(m => m.text);
   const msgs = prior.map(m => ({ role: m.who === 'me' ? 'user' : 'assistant', content: m.who === 'me' ? '[The player]\n' + m.text : m.text.replace(/\n\((?:The AI model|[^()]*'s AI model)[^]*$/, '') }));
@@ -861,10 +893,10 @@ async function coachSay0(tc, text, opening) {
         const ua = ms[0].from + ms[0].to + (ms[0].promotion || ''), ub = ms[1].from + ms[1].to + (ms[1].promotion || '');
         const A = await afterMove(fen0, ua, 13), Bm = await afterMove(fen0, ub, 13);
         const [worse, better] = A.cp <= Bm.cp ? [A, Bm] : [Bm, A];
-        const cmp = C.compareMoves(fen0, worse, better), card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null);
+        const cmp = await C.compareMovesAsync(fen0, worse, better, Engine), card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null);
         if (Math.abs(A.cp - Bm.cp) < 50) card.rows = [{ h: 'About the same', p: 'Both keep you ' + C.stateWords(better.cp) + '. Pick the one that fits your plan.' }, { h: cmp.mine.san, p: cmp.mine.line + '.' }, { h: cmp.better.san, p: cmp.better.line + '.' }];
         else { card.rows[0].h = cmp.mine.san + ', the weaker one'; card.rows[1].h = cmp.better.san + ', the better one'; }
-        cmpCard = { card: { rows: card.rows }, show: { fen: fen0, orient: fen0.split(' ')[1], arrows: [{ u: worse.uci, c: '#c8372d' }, { u: better.uci, c: '#3a8a3a' }], caption: cmp.better.san + ' (green) against ' + cmp.mine.san + ' (red).' } };
+        cmpCard = { claims: C.voiced(cmp.u), me: fen0.split(' ')[1], card: { rows: card.rows }, show: { fen: fen0, orient: fen0.split(' ')[1], arrows: [{ u: worse.uci, c: '#c8372d' }, { u: better.uci, c: '#3a8a3a' }], caption: cmp.better.san + ' (green) against ' + cmp.mine.san + ' (red).' } };
       } catch (e) { }
     }
     if (!cmpCard) { try { idea = await moveIdea(text, s); } catch (e) { } }
@@ -876,17 +908,20 @@ async function coachSay0(tc, text, opening) {
     else rereadMiss = s.chat.slice(-12).some(m => m.who === 'me' && /\b[a-h][1-8]\b/.test(m.text || ''));
   }
   const B = analystBrief(opening ? '' : text);
-  if (cmpCard) { B.intent = 'compare'; B.card = cmpCard.card; B.show = cmpCard.show; B.plan = replyPlan('compare', coachState().player); }
-  if (idea) { const F = ideaFacts(idea); B.idea = idea; B.facts.push(...F.facts); B.directions.unshift(...F.dirs); if (B.intent !== 'feelings') { B.intent = 'idea'; B.plan = replyPlan('idea', coachState().player); B.directions = B.directions.filter(x => !/HOMEWORK/.test(x)); } }
+  if (B.review) { try { await reviewMoment(B, tc); } catch (e) { } }
+  if (cmpCard) { B.intent = 'compare'; B.card = cmpCard.card; B.show = cmpCard.show; B.claims = cmpCard.claims; B.meCheck = cmpCard.me; B.plan = replyPlan('compare', coachState().player); }
+  if (idea) { const F = ideaFacts(idea); B.idea = idea; B.claims = idea.claims || []; B.meCheck = idea.fen.split(' ')[1]; B.fenCheck = idea.fen; B.facts.push(...F.facts); B.directions.unshift(...F.dirs); if (B.intent !== 'feelings') { B.intent = 'idea'; B.plan = replyPlan('idea', coachState().player); B.directions = B.directions.filter(x => !/HOMEWORK/.test(x)); } }
   else if (!opening && (rereadMiss || /\b[a-h][1-8]\b|\b[KQRBN]x?[a-h][1-8]|\bO-O/.test(text)) && !talkPosition(coachState()) && B.intent === 'general') { B.noBoard = true; B.directions.unshift('They name moves, but no position is on the board in this conversation, so you cannot check them. Do not judge the moves. Ask which game and move it was, or suggest they tap "Go over my last loss" so the position comes up.'); }
   if (!opening && !idea && B.intent === 'general' && /on your mind|what are you thinking|what do you (?:want|wanna) to talk|anything (?:new|to tell)|^\W*(?:hi|hey|hello|yo|g'?day|morning|evening)\b/i.test(text)) {
     const R0 = ensureReport(), t = R0 ? coachAgenda(R0, coachState(), tc) : null;
     if (t) { B.intent = 'thought'; B.say = t.say || null; B.thoughtWhy = t.reasons[0]; B.facts.unshift('They asked what is on your mind. You picked: ' + t.reasons[0] + '.'); B.directions = t.directions.concat(B.directions); B.plan = replyPlan('thought', coachState().player); if (t.show) B.show = t.show; if (t.question) { const sq = coachState(); sq.openQuestion = t.question; saveCoach(sq); } }
   }
-  if (COACH.context) { const walk = COACH.context.kind === 'walk'; B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.show = COACH.context.show; B.card = null; B.intent = walk ? 'walk' : 'review'; B.plan = replyPlan(B.intent, coachState().player); COACH.context = null; }
+  if (COACH.context) { const walk = COACH.context.kind === 'walk'; B.facts = B.facts.filter(x => !/^Game to discuss/.test(x)); B.facts.unshift(...COACH.context.facts); B.claims = COACH.context.claims || []; B.habit = COACH.context.habit || null; if (COACH.context.show) { B.fenCheck = COACH.context.show.fen; B.meCheck = COACH.context.show.orient; } B.show = COACH.context.show; B.card = null; B.intent = walk ? 'walk' : 'review'; B.plan = replyPlan(B.intent, coachState().player); COACH.context = null; }
   if (opening) { if (opening.show) B.show = opening.show; if (opening.question) { const sq = coachState(); sq.openQuestion = opening.question; saveCoach(sq); } B.intent = opening.greet ? 'greet' : opening.thought ? 'thought' : 'checkin'; B.say = opening.say || null; B.facts.unshift('Why you are opening the conversation: ' + opening.reasons.join('; ') + '.'); B.directions = opening.directions.concat(B.directions); B.plan = replyPlan(B.intent, coachState().player); }
   if (COACH.context) B.card = null; // a played game's debrief has its own facts
   if (B.card && (B.intent === 'teach' || B.intent === 'review')) B.plan = replyPlan(B.intent + '-card', coachState().player);
+  if (B.claims && B.claims.length && C.rankClaims) B.claims = C.rankClaims(B.claims, tc.L.id);
+  if (!B.fenCheck && B.show) { B.fenCheck = B.show.fen; B.meCheck = B.show.orient; }
   const s2 = coachState(); s2.lastSession = Date.now();
   const entry = { who: 'co', text: '', at: Date.now(), show: B.show || null, card: B.card || null, topic: topicOf(B, text, opening) };
   s2.chat.push(entry); saveCoach(s2);
@@ -899,12 +934,15 @@ async function coachSay0(tc, text, opening) {
       entry.text = '';
       const cpu = COACH.model && COACH.model.cpu, lim = coachLimits();
       const cv = coachConvo(tc, B, s2, opening);
-      const userMsg = { role: 'user', content: (opening ? '[The player has just opened the Coach tab. You speak first.]' : '[The player]\n' + text) + '\n\n' + briefText(B, cv.known) + '\n\nNow reply to the player as ' + tc.c.name + '.' };
+      const frame = framed(B);
+      const userMsg = { role: 'user', content: frame ? '[The player]\n' + text + '\n\n[Private] The app will add the checked chess explanation right after your words. Write only one or two short sentences, in your own voice as ' + tc.c.name + ', that react to what the player said and lead into it. Do not mention any move, square, piece, number or chess reason.' : (opening ? '[The player has just opened the Coach tab. You speak first.]' : '[The player]\n' + text) + '\n\n' + briefText(B, cv.known) + '\n\nNow reply to the player as ' + tc.c.name + '.' };
       fitConvo(cv, userMsg, lim);
       const messages = [{ role: 'system', content: cv.sys }].concat(cv.msgs, [userMsg]);
       promptChars = messages.reduce((a, m) => a + m.content.length, 0);
       // when a card carries the chess, the coach only frames it: a short reply, sooner
-      const req = { messages, stream: true, temperature: 0.7, max_tokens: B.card ? Math.min(lim.out, 220) : lim.out };
+      // low temperature: the coach voices checked points, it does not improvise chess. A little warmth for small talk.
+      const temp = ['feelings', 'greet', 'thought', 'checkin'].includes(B.intent) ? 0.5 : 0.3;
+      const req = { messages, stream: true, temperature: temp, max_tokens: frame ? 70 : B.card ? Math.min(lim.out, 220) : lim.out };
       if (COACH.model && COACH.model.qwen) req.extra_body = { enable_thinking: false };
       if (!cpu) req.stream_options = { include_usage: true };
       const t0 = performance.now(); let tFirst = 0, raw = '', usage = null; COACH.hiddenDuring = document.hidden;
@@ -921,6 +959,32 @@ async function coachSay0(tc, text, opening) {
       }
       // the exact text the model wrote goes back into the transcript, so next turn it can carry on from its memory
       document.removeEventListener('visibilitychange', onVis); inflight(null);
+      if (frame) {
+        // the opener must carry no chess at all; then the checked points, the habit and the question, word for word
+        const opener = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/^\s*\[[^\]\n]{3,60}\]\s*/, '').trim();
+        // measured: small models slip chess judgments into even a one-line opener ("a weak attempt to create a
+        // threat"), so an opener with any chess word in it is replaced by a plain one
+        const clean = opener.length <= 260 && (opener.match(/[.!?](\s|$)/g) || []).length <= 2 && !(opener.match(SAN_RE) || []).length && !(opener.match(SQ_RE) || []).length && !CHESS_WORDS.test(opener);
+        raw = (clean && opener ? opener : PLAIN_OPENER[B.intent] || PLAIN_OPENER.review) + ' ' + framedChess(B, tc);
+        entry.text = raw; updLastBubble(raw);
+      }
+      // the reply check: every move, square and percentage must come from what the model was given
+      let chk = frame ? { ok: true } : replyCheck(raw, B, text, s2);
+      if (!chk.ok) {
+        coachDiag({ at: new Date().toISOString().slice(0, 16).replace('T', ' '), model: COACH.model && COACH.model.id, phase: 'reply check failed', bad: chk.bad.slice(0, 6).join(', ') });
+        const fix = { role: 'user', content: userMsg.content + '\n\n[Check] A draft of this reply mentioned ' + chk.bad.slice(0, 6).join(', ') + ', which the note does not contain. Write the reply using only the verified points, the facts and the card.' };
+        const req2 = Object.assign({}, req, { messages: [{ role: 'system', content: cv.sys }].concat(cv.msgs, [fix]), temperature: 0.2 });
+        let raw2 = '';
+        try {
+          const ch2 = guarded(await untilAnswer(cpu ? COACH.engine.cpu.createChatCompletion(req2) : COACH.engine.chat.completions.create(req2), firstMs, 'starting'), firstMs, gapMs);
+          entry.text = ''; updLastBubble('');
+          for await (const ch of ch2) { const c0 = ch.choices && ch.choices[0], t = (c0 && c0.delta && c0.delta.content) || ''; if (t) { raw2 += t; entry.text = raw2; updLastBubble(raw2); } if (c0 && c0.finish_reason) finish = c0.finish_reason; }
+        } catch (e2) { raw2 = ''; }
+        chk = raw2 ? replyCheck(raw2, B, text, s2) : { ok: false };
+        if (chk.ok) raw = raw2;
+        else { raw = builtinReply(tc.c, B, text); entry.text = raw + '\n(The AI draft named moves or squares that were not checked, so this reply is the built-in coach\'s, which only says what was checked.)'; updLastBubble(entry.text); }
+        if (chk.ok) entry.text = raw;
+      }
       cv.msgs.push(userMsg, { role: 'assistant', content: raw });
       noteSpeed(usage, t0, tFirst, performance.now(), got, cv);
       if (COACH.model && !COACH.model.cpu) { markModel(COACH.model.id, true); if (LS.get('coachGpuBad', null)) LS.set('coachGpuBad', null); } // it works here
@@ -949,7 +1013,7 @@ async function coachSay0(tc, text, opening) {
   }
   }
   // the chat shows plain speech: no thinking tags, no markdown bold or headings
-  entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').trim();
+  entry.text = entry.text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '').replace(/^\s*\[[^\]\n]{3,60}\]\s*/, '').trim();
   // small models run long: if the reply was cut off mid-sentence, end it at the last full sentence
   if (COACH.status === 'ready' && finish === 'length' && !/^HOMEWORK:/m.test(entry.text) && entry.text.length > 80 && !/[.!?)"”]$/.test(entry.text)) { const k = Math.max(entry.text.lastIndexOf('. '), entry.text.lastIndexOf('! '), entry.text.lastIndexOf('? ')); if (k > 40) entry.text = entry.text.slice(0, k + 1); }
   // small models sometimes just repeat the player's message: drop the echo, and if nothing is left, say the
@@ -973,6 +1037,68 @@ async function coachSay0(tc, text, opening) {
   saveCoach(s3);
 }
 
+/* ---- the biggest mistake of a game, understood before the coach speaks ----
+   The played move against the better one, played out and tested by the reasoner (src/reason.js), with the engine
+   experiments that settle what the board alone cannot. Its verified points are all the coach may say about it. */
+async function reviewMoment(B, tc) {
+  const { g, m } = B.review, e = g.evals && g.evals[m.i], e1 = g.evals && g.evals[m.i + 1];
+  if (!e || !e.best || !e.pv) return;
+  const pov = x => x.mate != null ? (x.mate > 0 ? 10000 : -10000) : (x.cp || 0);
+  const mine = { uci: m.uci, pv: e1 && e1.pv ? e1.pv : [], cp: e1 ? (e1.terminal === 'mate' ? 10000 : e1.terminal ? 0 : -pov(e1)) : 0, mate: e1 && e1.mate != null ? -e1.mate : null };
+  const better = { uci: e.best, pv: e.pv.slice(1), cp: pov(e), mate: e.mate };
+  const eng = typeof Engine !== 'undefined' ? { analyse: (f, o) => Promise.race([Engine.analyse(f, o), new Promise((_, rej) => setTimeout(() => rej(new Error('engine busy')), 15000))]) } : null;
+  const cmp = await C.compareMovesAsync(m.fen, mine, better, eng); if (!cmp) return;
+  B.claims = C.voiced(cmp.u); B.fenCheck = m.fen; B.meCheck = m.side;
+  const card = C.lessonCard(cmp, C.lensFor(tc.L.personality, tc.c), null);
+  B.card.rows = B.card.rows.concat(card.rows.filter(r => !/^Your style|^Tactic or keep|^It looks risky/.test(r.h)).slice(0, 4));
+  if (card.habit) B.habit = card.habit;
+}
+function ideaHead(I) {
+  const r = Math.round, gap = I.wpBest - I.wpMove;
+  return I.same ? I.san + ' is the engine\'s top choice too, keeping your winning chances at ' + r(I.wpBest) + '%.' : gap <= 3 ? I.san + ' holds up: ' + r(I.wpMove) + '% winning chances, level with the engine\'s top choice ' + I.bestSan + ' (' + r(I.wpBest) + '%).' : gap <= 10 ? I.san + ' is playable, a little behind ' + I.bestSan + ': ' + r(I.wpMove) + '% winning chances against ' + r(I.wpBest) + '%.' : I.san + (gap <= 20 ? ' is a mistake here' : ' doesn\'t work here') + ': your winning chances drop to ' + r(I.wpMove) + '%, where ' + I.bestSan + ' keeps ' + r(I.wpBest) + '%.';
+}
+const CHESS_WORDS = /\b(?:king|knight|bishop|rook|queen|pawn|piece|check|mate|file|rank|diagonal|square|threat|attack|defen[cs]|sacrific|advantage|weak|strong|structure|position|pressure|initiative|tactic|plan|cent(?:er|re)|material|exchange|trade|space|develop|castl|tempo|blunder|mistake|move|line|engine|Analyst|VERIFIED|Facts)/i;
+const PLAIN_OPENER = { review: 'Let\'s look at it together.', walk: 'Good question.', idea: 'Let\'s check it.', compare: 'Let\'s put them side by side.', teach: 'Here\'s the idea.', general: 'Here\'s what I can tell you.' };
+// The chess part of a framed reply: the verified points as the app says them, then the habit and one question.
+function framedChess(B, tc) {
+  const pts = (B.claims || []).filter(c => c.kind !== 'takes' || B.claims.length === 1).slice(0, 3);
+  const say = pts.map(c => { const t = c.say.replace(/\.\s*$/, ''); return (/^[a-h](x[a-h])?[1-8]/.test(t) ? t : t.charAt(0).toUpperCase() + t.slice(1)) + '.'; }).join(' ');
+  const lens = C.lensFor(tc.L.personality, tc.c);
+  const ask = B.idea ? 'Look again: what does your opponent want to do after ' + B.idea.san + '?' : B.intent === 'walk' || B.intent === 'review' ? lens.ask : 'Does that make sense?';
+  return (B.idea && !B.idea.err ? ideaHead(B.idea) + ' ' : '') + say + (B.habit ? ' ' + B.habit : '') + ' ' + ask;
+}
+/* ---- the reply check ----
+   Every move, square and percentage in a model's reply must appear in what it was given: the note, the card, the
+   player's words, or the last few messages. "Your knight on f3" must be the player's knight on the board in
+   question. A reply that fails is written again once, more strictly; if it fails again the built-in coach answers. */
+const SAN_RE = /\b(?:O-O(?:-O)?|[KQRBN][a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?|[a-h]x[a-h][1-8](?:=[QRBN])?)[+#]?/g;
+const SQ_RE = /\b[a-h][1-8]\b/g, PCT_RE = /\b\d{1,3}(?:\.\d)?%/g;
+const PIECE_OF = { king: 'k', queen: 'q', rook: 'r', bishop: 'b', knight: 'n', pawn: 'p' };
+function replyCheck(text, B, userText, s) {
+  const t = (text || '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
+  // the recent conversation, not counting the reply being checked (it is already in the chat while it streams)
+  const recent = ((s && s.chat) || []).filter(m => m.text !== text && m.text !== t).slice(-6);
+  const pool = [briefText(B), userText || ''].concat(B.card ? B.card.rows.map(r => r.h + ' ' + r.p) : [], recent.map(m => m.text || '')).join(' \n ');
+  const norm = x => x.replace(/[+#]$/, '');
+  const okMoves = new Set((pool.match(SAN_RE) || []).map(norm)), okSq = new Set(pool.match(SQ_RE) || []), okPct = new Set(pool.match(PCT_RE) || []);
+  const bad = [];
+  // reading the private note out, or its stage directions, is not a reply
+  const leak = /Analyst note|VERIFIED POINTS|Verified point|Reply plan|PLAYER FILE|^\s*Facts:|\n\s*Facts:|^\s*Directions:|\[\d\]\s/im.exec(t);
+  if (leak) bad.push('the note itself ("' + leak[0].trim() + '")');
+  for (const mv of (t.match(SAN_RE) || [])) if (!okMoves.has(norm(mv))) bad.push(mv);
+  for (const q of (t.replace(SAN_RE, ' ').match(SQ_RE) || [])) if (!okSq.has(q)) bad.push(q);
+  for (const n of (t.match(PCT_RE) || [])) if (!okPct.has(n)) bad.push(n);
+  for (const f of (t.match(/\b[a-h]-file\b/g) || [])) if (!pool.includes(f)) bad.push(f);
+  if (B.fenCheck && B.meCheck) {
+    const ch = C.load(B.fenCheck), low = pool.toLowerCase();
+    if (ch) for (const mm of t.matchAll(/\b(your|their)\s+(king|queen|rook|bishop|knight|pawn)\s+on\s+([a-h][1-8])\b/gi)) {
+      const phrase = mm[0].toLowerCase(); if (low.includes(phrase)) continue;
+      const q = ch.get(mm[3]), owner = mm[1].toLowerCase() === 'your' ? B.meCheck : (B.meCheck === 'w' ? 'b' : 'w');
+      if (!q || q.type !== PIECE_OF[mm[2].toLowerCase()] || q.color !== owner) bad.push(mm[0]);
+    }
+  }
+  return { ok: !bad.length, bad: [...new Set(bad)] };
+}
 // first-person claims a coach would not make about itself: losing or resigning, its accuracy, its mistakes, how it
 // felt; when they outnumber the times it talks to "you", the model is speaking as the player
 function speaksAsPlayer(t) {

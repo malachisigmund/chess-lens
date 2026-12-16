@@ -135,7 +135,7 @@ chess together, disagree, and want the argument settled with a reason.
 
 | Point | Where |
 |---|---|
-| 1. Why, by comparison | `compareMoves` in `src/explain.js`; the lesson card (`lessonCard`); "Compare two moves" in play mode; two moves named in chat |
+| 1. Why, by comparison | `understand` in `src/reason.js` (both lines played out and tested), `principleClaims` in `src/principles.js`; `compareMoves` in `src/explain.js` turns them into the lesson card (`lessonCard`); "Compare two moves" in play mode; two moves named in chat |
 | 2. Start from their intention | the coach's own question (`lesson.ask` in `coaches.js`), reason chips (`intentChoices`), `judgeIntent` |
 | 3. Judgment triggers | `triggers` (tactic, careful, keep it simple), judged from the engine's lines in `compareMoves` |
 | 4. Habits for blind spots | `HABITS` (worded for players who go by feel and for players who calculate), "What do they threaten?" in play mode |
@@ -146,9 +146,11 @@ chess together, disagree, and want the argument settled with a reason.
 | 9. Let them try it | find-it-first coaches (`reveal: 'try'`), play the lines out, play the position against the coach |
 | 10. How each person thinks | `lensFor`: think (feel or line), lead (king or squares), tone (warm or steady) from the row's poles |
 
-The explainer is checked against positions 1 to 4 below (`compareMoves` gives those answers) and against a batch of
-real mistakes from the cached master and streamer games. When it can't find a concrete reason it says so plainly
-("this one is subtle") instead of guessing.
+The explainer is checked against positions 1 to 4 below (`compareMoves` gives those answers: d5 sends the c6 knight to
+the edge and e5 then sends the f6 knight home, where e5 first lets it reach d5; Nxc3 uncovers the e6 bishop onto c4;
+exf6 takes the queen first; the f6 knight was shielding g7 from the queen, and there are three ways out of check), against
+real mistakes from the cached master and streamer games (`tools/reasoncheck.js`), and against Lichess puzzles by theme.
+When it can't find a concrete reason it says so plainly and shows the engine's plan, instead of guessing.
 
 ## Testing the coaches against this
 

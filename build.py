@@ -20,7 +20,7 @@ def read(name):
         return f.read()
 
 
-libs = '\n'.join(read(n) for n in ('chess.global.js', 'core.js', 'core2.js', 'core3.js', 'coaches.js', 'explain.js'))
+libs = '\n'.join(read(n) for n in ('chess.global.js', 'core.js', 'core2.js', 'core3.js', 'coaches.js', 'explain.js', 'reason.js', 'principles.js', 'minds.js'))
 # coach.js shares app.js's block scope: insert it before app.js's final "init();" inside the block
 _app = read('app.js'); _cut = _app.rstrip().rfind('init();')
 assert _cut > 0, 'app.js no longer ends with init(); inside its block'
